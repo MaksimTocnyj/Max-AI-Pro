@@ -446,3 +446,17 @@ def delete_account_project(account_id: str, project_id: str) -> bool:
     with connect() as c:
         cur = c.execute("DELETE FROM app_projects WHERE id=? AND account_id=?", (project_id, account_id))
     return bool(cur.rowcount)
+
+
+
+def list_app_files(account_id: str):
+    with connect() as c:
+        rows = c.execute("SELECT id,filename,mime_type,LENGTH(extracted_text) AS characters,created_at FROM app_files WHERE account_id=? ORDER BY created_at DESC",
+                         (account_id,)).fetchall()
+    return [dict(row) for row in rows]
+
+
+def delete_app_file(file_id: str, account_id: str) -> bool:
+    with connect() as c:
+        cur = c.execute("DELETE FROM app_files WHERE id=? AND account_id=?", (file_id, account_id))
+    return bool(cur.rowcount)
