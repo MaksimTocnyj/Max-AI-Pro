@@ -43,11 +43,6 @@ class Chat(BaseModel):
     model: str | None = Field(default=None, max_length=100)
 
 
-class VKChat(BaseModel):
-    launch_params: dict[str, str]
-    message: str = Field(min_length=1, max_length=12000)
-
-
 class KnowledgeDocument(BaseModel):
     title: str = Field(min_length=1, max_length=300)
     content: str = Field(min_length=1, max_length=200000)
@@ -255,47 +250,6 @@ def require_telegram_owner(init_data: str) -> dict:
     return identity
 
 
-def verify_vk_launch(params: dict[str, str]) -> str:
-    if not config.VK_APP_ID or not config.VK_APP_SECRET:
-        raise HTTPException(status_code=503, detail="VK Mini App authentication is not configured")
-    if not isinstance(params, dict) or len(params) > 80:
-        raise HTTPException(status_code=401, detail="Invalid VK launch parameters")
-    clean = {str(k): str(v) for k, v in params.items() if str(k).startswith("vk_")}
-    signature = str(params.get("sign", ""))
-    if not signature or clean.get("vk_app_id") != config.VK_APP_ID:
-        raise HTTPException(status_code=401, detail="Invalid VK launch signature")
-    try:
-        timestamp = int(clean.get("vk_ts", "0"))
-        now = int(time.time())
-        if timestamp > now + 60 or now - timestamp > config.VK_LAUNCH_TTL_SECONDS:
-            raise ValueError("expired")
-    except (TypeError, ValueError):
-        raise HTTPException(status_code=401, detail="VK launch parameters expired or invalid")
-    signed = urlencode(sorted(clean.items()))
-    digest = hmac.new(config.VK_APP_SECRET.encode(), signed.encode(), hashlib.sha256).digest()
-    expected = base64.urlsafe_b64encode(digest).decode().rstrip("=")
-    if not hmac.compare_digest(signature, expected):
-        raise HTTPException(status_code=401, detail="Invalid VK launch signature")
-    user_id = clean.get("vk_user_id", "")
-    if not user_id.isdigit() or len(user_id) > 20:
-        raise HTTPException(status_code=401, detail="Invalid VK user ID")
-    return user_id
-
-@app.post("/v1/vk/chat")
-async def vk_chat(body: VKChat):
-    user_id = verify_vk_launch(body.launch_params)
-    try:
-        answer = await engine.reply("vk-mini-app", user_id, body.message)
-    except Exception:
-        logger.exception("VK inference request failed for user_id=%s", user_id)
-        raise HTTPException(status_code=502, detail="Max AI model could not process the request")
-    return {"answer": answer, "user_id": user_id}
-
-
-
-
-
-
 @app.post("/v1/auth/register")
 async def account_register(body: AuthRegister):
     if not emailer.smtp_configured():
@@ -423,10 +377,6 @@ class LinkTelegram(BaseModel):
     init_data: str = Field(min_length=1, max_length=10000)
 
 
-class LinkVK(BaseModel):
-    launch_params: dict[str, str]
-
-
 @app.post("/v1/app/link-telegram")
 async def account_link_telegram(body: LinkTelegram, authorization: str | None = Header(default=None)):
     if not authorization or not authorization.startswith("Bearer "):
@@ -441,7 +391,7 @@ async def account_link_telegram(body: LinkTelegram, authorization: str | None = 
 async def telegram_webapp_owner(body: TelegramWebAppRequest):
     identity = verify_telegram_webapp(body.init_data)
     return {'ok': True, 'is_owner': identity['is_owner'], 'user_id': identity['user_id'],
-            'owner_vk_profile': config.OWNER_VK_PROFILE_URL}
+            'is_owner': identity['is_owner']}
 
 
 @app.post('/v1/telegram/webapp/chat')
