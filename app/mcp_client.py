@@ -49,6 +49,7 @@ async def _rpc(client, server, method, params=None, session=None, request_id=1):
     headers = {"Accept": "application/json, text/event-stream", **server.get("headers", {})}
     if session:
         headers["MCP-Session-Id"] = session
+        headers["MCP-Protocol-Version"] = PROTOCOL_VERSION
     payload = {"jsonrpc": "2.0", "method": method}
     if request_id is not None:
         payload["id"] = request_id
