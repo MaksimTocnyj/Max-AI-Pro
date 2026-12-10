@@ -1,4 +1,5 @@
 import json
+import re
 import httpx
 from . import config, store, mcp_client, model_registry, web_search
 
@@ -147,18 +148,35 @@ async def reply(client_id, user_id, message, model_id=None, external_history=Non
         {"role": "user", "content": message},
     ]
     headers = {"Authorization": f"Bearer {config.MODEL_API_KEY}"} if config.MODEL_API_KEY else {}
-    try:
-        tools, mcp_errors = await mcp_client.list_tools()
-    except Exception as exc:
-        # A broken optional MCP connector must never take down ordinary chat.
-        tools, mcp_errors = [], [{"server": "configuration", "error": str(exc)[:300]}]
+    # Avoid network calls and a large tool-schema prompt for ordinary conversation.
+    # Discover external tools only when the user asks for live information or an action
+    # that plausibly needs a connected service.
+    tool_intent = bool(re.search(
+        r"(найди|поищи|поиск|в интернете|на сайте|открой ссылку|проверь сайт|"
+        r"актуальн|последн(ие|их)|сегодня|сейчас|новост|погода|курс валют|"
+        r"цена|стоимость|наличие|купить|магазин|забронируй|бронь|"
+        r"gmail|github|dropbox|railway|telegram|календар|файл|"
+        r"search|browse|latest|current|weather|price|book|reservation|"
+        r"check website|open url|in my files)",
+        message.lower()
+    ))
+    if tool_intent:
+        try:
+            tools, mcp_errors = await mcp_client.list_tools()
+        except Exception as exc:
+            # A broken optional MCP connector must never take down ordinary chat.
+            tools, mcp_errors = [], [{"server": "configuration", "error": str(exc)[:300]}]
+        available_tools = _builtin_tools() + _openai_tools(tools)
+    else:
+        tools, mcp_errors, available_tools = [], [], []
     tool_map = {f"mcp__{t['server']}__{t['name']}": t for t in tools}
     payload = {
         "model": profile["model"], "messages": messages,
         "temperature": profile["temperature"], "max_tokens": config.MAX_OUTPUT_TOKENS,
     }
-    payload["tools"] = _builtin_tools() + _openai_tools(tools)
-    payload["tool_choice"] = "auto"
+    if available_tools:
+        payload["tools"] = available_tools
+        payload["tool_choice"] = "auto"
 
     async with httpx.AsyncClient(timeout=httpx.Timeout(MODEL_TIMEOUT, connect=15)) as client:
         for round_index in range(MAX_TOOL_ROUNDS + 1):
