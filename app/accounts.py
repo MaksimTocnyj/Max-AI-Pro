@@ -93,16 +93,19 @@ def resend_verification(email: str):
 
 
 def issue_session(account_id: str, email: str) -> dict:
+    with store.connect() as conn:
+        row = conn.execute("SELECT email_verified,display_name FROM accounts WHERE id=?", (account_id,)).fetchone()
     return {"access_token": _issue_token(account_id, email), "token_type": "bearer",
             "expires_in": config.AUTH_TOKEN_TTL_SECONDS,
-            "user": {"id": account_id, "email": email, "email_verified": False}}
+            "user": {"id": account_id, "email": email, "email_verified": bool(row["email_verified"]),
+                     "display_name": row["display_name"]}}
 
 
 def verify_email(raw_token: str) -> dict:
     digest = hashlib.sha256(raw_token.encode()).hexdigest()
     now = int(time.time())
     with store.connect() as c:
-        row = c.execute("""SELECT t.account_id,a.email FROM email_verification_tokens t
+        row = c.execute("""SELECT t.account_id,a.email,a.display_name FROM email_verification_tokens t
                            JOIN accounts a ON a.id=t.account_id
                            WHERE t.token_hash=? AND t.used_at IS NULL AND t.expires_at>=?""",
                         (digest, now)).fetchone()
@@ -114,14 +117,15 @@ def verify_email(raw_token: str) -> dict:
                   (row["account_id"], digest))
     return {"access_token": _issue_token(row["account_id"], row["email"]), "token_type": "bearer",
             "expires_in": config.AUTH_TOKEN_TTL_SECONDS,
-            "user": {"id": row["account_id"], "email": row["email"], "email_verified": True}}
+            "user": {"id": row["account_id"], "email": row["email"], "email_verified": True,
+                     "display_name": row["display_name"]}}
 
 
 def login(email: str, password: str) -> dict:
     email = email.strip().lower()
     now = int(time.time())
     with store.connect() as c:
-        row = c.execute("SELECT id,email,password_hash,password_salt,email_verified FROM accounts WHERE email=?",
+        row = c.execute("SELECT id,email,password_hash,password_salt,email_verified,display_name FROM accounts WHERE email=?",
                         (email,)).fetchone()
         attempt = c.execute("SELECT attempts,window_started FROM auth_attempts WHERE email=?", (email,)).fetchone()
         if attempt and now - int(attempt["window_started"]) < 900 and int(attempt["attempts"]) >= 10:
@@ -143,7 +147,8 @@ def login(email: str, password: str) -> dict:
         c.execute("DELETE FROM auth_attempts WHERE email=?", (email,))
     return {"access_token": _issue_token(row["id"], row["email"]), "token_type": "bearer",
             "expires_in": config.AUTH_TOKEN_TTL_SECONDS,
-            "user": {"id": row["id"], "email": row["email"], "email_verified": bool(row["email_verified"])}}
+            "user": {"id": row["id"], "email": row["email"], "email_verified": bool(row["email_verified"]),
+                     "display_name": row["display_name"]}}
 
 
 
