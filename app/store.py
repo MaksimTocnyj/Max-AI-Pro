@@ -119,7 +119,7 @@ def save_feedback(client, user, rating, comment=''):
 
 def recent_feedback(limit=100):
     with connect() as c:
-        rows = c.execute('SELECT client,user,rating,comment,created_at FROM feedback ORDER BY id DESC LIMIT ?',
+        rows = c.execute('SELECT id,client,user,rating,comment,created_at FROM feedback ORDER BY id DESC LIMIT ?',
                          (max(1, min(int(limit), 500)),)).fetchall()
     return [dict(r) for r in rows]
 
