@@ -283,20 +283,23 @@ def require_telegram_owner(init_data: str) -> dict:
 async def account_register(body: AuthRegister):
     if not body.terms_accepted:
         raise HTTPException(status_code=400, detail="Необходимо принять условия использования и политику конфиденциальности.")
-    if not emailer.smtp_configured():
-        raise HTTPException(status_code=503, detail="Подтверждение почты пока не настроено. Владелец должен подключить Gmail SMTP в Railway Variables.")
     result = accounts.register(body.email, body.password)
-    link = config.APP_PUBLIC_URL + "/app/?verify=" + result["verification_token"]
-    try:
-        await asyncio.to_thread(emailer.send_verification, body.email.strip().lower(), link)
-    except Exception:
-        logger.exception("Verification email delivery failed")
-        with store.connect() as c:
-            c.execute("DELETE FROM email_verification_tokens WHERE account_id=?", (result["user"]["id"],))
-            c.execute("DELETE FROM accounts WHERE id=? AND email_verified=0", (result["user"]["id"],))
-        raise HTTPException(status_code=503, detail="Не удалось отправить письмо. Проверьте настройки SMTP и попробуйте снова.")
-    return {"ok": True, "verification_required": True, "email": result["user"]["email"],
-            "message": "Письмо с подтверждением отправлено. Проверьте входящие и папку Спам."}
+    email_sent = False
+    email_error = ""
+    if emailer.smtp_configured():
+        link = config.APP_PUBLIC_URL + "/app/?verify=" + result["verification_token"]
+        try:
+            await asyncio.to_thread(emailer.send_verification, body.email.strip().lower(), link)
+            email_sent = True
+        except Exception as exc:
+            logger.exception("Verification email delivery failed")
+            email_error = str(exc)[:240]
+    session = accounts.issue_session(result["user"]["id"], result["user"]["email"])
+    message = ("Аккаунт создан. Письмо с подтверждением отправлено автоматически." if email_sent
+               else "Аккаунт создан — можно сразу пользоваться Max AI. Подтверждение почты пока не отправлено; доступ к чату от этого не блокируется.")
+    if email_error:
+        message += " Почтовый сервер временно не принял письмо."
+    return {**session, "ok": True, "verification_required": False, "email_sent": email_sent, "message": message}
 
 
 @app.post("/v1/auth/verify")
