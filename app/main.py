@@ -75,6 +75,12 @@ class WebOpenRequest(BaseModel):
     url: str = Field(min_length=8, max_length=2048)
 
 
+class WebResearchRequest(BaseModel):
+    query: str = Field(min_length=2, max_length=500)
+    limit: int = Field(default=6, ge=1, le=8)
+    pages: int = Field(default=2, ge=1, le=3)
+
+
 class KnowledgeImportURL(BaseModel):
     url: str = Field(min_length=8, max_length=2048)
     title: str = Field(default="", max_length=300)
@@ -296,6 +302,21 @@ async def web_search_endpoint(body: WebSearchRequest, authorization: str | None 
     except (httpx.HTTPError, OSError):
         logger.exception("Web search provider failed")
         raise HTTPException(status_code=502, detail="Web search provider is unavailable")
+    if result.get("error"):
+        raise HTTPException(status_code=503, detail=result["error"])
+    return result
+
+
+@app.post("/v1/web/research")
+async def web_research_endpoint(body: WebResearchRequest, authorization: str | None = Header(default=None)):
+    auth(authorization, allow_account_keys=True)
+    try:
+        result = await web_search.research_web(body.query, body.limit, body.pages)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except (httpx.HTTPError, OSError):
+        logger.exception("Deep web research failed")
+        raise HTTPException(status_code=502, detail="Web research provider or source pages are unavailable")
     if result.get("error"):
         raise HTTPException(status_code=503, detail=result["error"])
     return result
