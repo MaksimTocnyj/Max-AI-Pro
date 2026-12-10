@@ -32,3 +32,11 @@ SELF_IMPROVEMENT_INTERVAL_SECONDS = int(os.getenv("SELF_IMPROVEMENT_INTERVAL_SEC
 
 AUTH_SECRET = os.getenv("AUTH_SECRET", "").strip()
 AUTH_TOKEN_TTL_SECONDS = int(os.getenv("AUTH_TOKEN_TTL_SECONDS", "2592000"))
+
+SMTP_HOST = os.getenv("SMTP_HOST", "").strip()
+SMTP_PORT = int(os.getenv("SMTP_PORT", "587"))
+SMTP_USER = os.getenv("SMTP_USER", "").strip()
+SMTP_PASSWORD = os.getenv("SMTP_PASSWORD", "")
+SMTP_FROM = os.getenv("SMTP_FROM", "").strip()
+APP_PUBLIC_URL = os.getenv("APP_PUBLIC_URL", "https://max-ai-api-production.up.railway.app").rstrip("/")
+MODEL_TIMEOUT = float(os.getenv("MODEL_TIMEOUT", "90"))
