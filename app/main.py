@@ -32,7 +32,7 @@ async def lifespan(app):
         pass
 
 
-app = FastAPI(title="Max AI Platform API", version="1.6.0", lifespan=lifespan)
+app = FastAPI(title="Max AI Platform API", version="1.7.0", lifespan=lifespan)
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_credentials=False, allow_methods=["GET", "POST", "DELETE", "OPTIONS"], allow_headers=["Authorization", "Content-Type"])
 
 
