@@ -27,6 +27,10 @@ def init_db():
             id INTEGER PRIMARY KEY AUTOINCREMENT, client TEXT NOT NULL, user TEXT NOT NULL,
             rating INTEGER NOT NULL, comment TEXT DEFAULT '', created_at TEXT DEFAULT CURRENT_TIMESTAMP
         )''')
+        c.execute('''CREATE TABLE IF NOT EXISTS learning_cycles (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, last_feedback_id INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL, detail TEXT DEFAULT '', created_at TEXT DEFAULT CURRENT_TIMESTAMP
+        )''')
         c.execute('''CREATE TABLE IF NOT EXISTS improvement_proposals (
             id TEXT PRIMARY KEY, proposal TEXT NOT NULL, rationale TEXT NOT NULL,
             status TEXT NOT NULL DEFAULT 'pending', created_at TEXT DEFAULT CURRENT_TIMESTAMP,
@@ -146,3 +150,35 @@ def approve_improvement_proposal(proposal_id):
                   'ON CONFLICT(client,user,key) DO UPDATE SET value=excluded.value',
                   ('global', 'system', 'system_prompt_override', row['proposal']))
         return row['proposal']
+
+
+
+def latest_feedback_id():
+    with connect() as c:
+        row = c.execute('SELECT COALESCE(MAX(id),0) AS value FROM feedback').fetchone()
+    return int(row['value'])
+
+
+def last_learning_feedback_id():
+    with connect() as c:
+        row = c.execute('SELECT COALESCE(MAX(last_feedback_id),0) AS value FROM learning_cycles').fetchone()
+    return int(row['value'])
+
+
+def record_learning_cycle(last_id, status, detail=''):
+    with connect() as c:
+        c.execute('INSERT INTO learning_cycles(last_feedback_id,status,detail) VALUES(?,?,?)',
+                  (int(last_id), status[:50], detail[:2000]))
+
+
+def learning_cycle_history(limit=20):
+    with connect() as c:
+        rows = c.execute('SELECT status,detail,last_feedback_id,created_at FROM learning_cycles ORDER BY id DESC LIMIT ?',
+                         (max(1,min(int(limit),100)),)).fetchall()
+    return [dict(r) for r in rows]
+
+
+def has_pending_improvement():
+    with connect() as c:
+        row = c.execute("SELECT 1 FROM improvement_proposals WHERE status='pending' LIMIT 1").fetchone()
+    return bool(row)
