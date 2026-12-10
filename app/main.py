@@ -1,12 +1,13 @@
+import hashlib
 import hmac
 import logging
 from contextlib import asynccontextmanager
 
 import httpx
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import FastAPI, Header, HTTPException, UploadFile, File, Form
 from pydantic import BaseModel, Field
 
-from . import config, store, engine, mcp_client, model_registry
+from . import config, store, engine, mcp_client, model_registry, knowledge
 
 logger = logging.getLogger("max_ai.api")
 
@@ -17,7 +18,7 @@ async def lifespan(app):
     yield
 
 
-app = FastAPI(title="Max AI Platform API", version="1.3.0", lifespan=lifespan)
+app = FastAPI(title="Max AI Platform API", version="1.4.0", lifespan=lifespan)
 
 
 class Chat(BaseModel):
@@ -25,6 +26,17 @@ class Chat(BaseModel):
     user_id: str = Field(min_length=1, max_length=150)
     message: str = Field(min_length=1, max_length=12000)
     model: str | None = Field(default=None, max_length=100)
+
+
+class KnowledgeDocument(BaseModel):
+    title: str = Field(min_length=1, max_length=300)
+    content: str = Field(min_length=1, max_length=200000)
+    source: str = Field(default="", max_length=2000)
+
+
+class KnowledgeSearch(BaseModel):
+    query: str = Field(min_length=1, max_length=1000)
+    limit: int = Field(default=5, ge=1, le=10)
 
 
 def auth(value: str | None) -> None:
@@ -40,7 +52,7 @@ def auth(value: str | None) -> None:
 @app.get("/")
 async def root():
     return {"service": "Max AI", "api_version": app.version, "docs": "/docs",
-            "health": "/health", "models": "/v1/models", "mcp": "/v1/mcp/tools"}
+            "health": "/health", "models": "/v1/models", "knowledge": "/v1/knowledge/documents"}
 
 
 @app.get("/health")
@@ -74,6 +86,58 @@ async def mcp_tools(authorization: str | None = Header(default=None)):
         return {"servers": len(mcp_client.configured_servers()), "tools": tools, "errors": errors}
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/v1/knowledge/documents")
+async def knowledge_documents(authorization: str | None = Header(default=None), limit: int = 100):
+    auth(authorization)
+    return {"documents": store.list_knowledge_documents(limit)}
+
+
+@app.post("/v1/knowledge/documents")
+async def knowledge_add(body: KnowledgeDocument, authorization: str | None = Header(default=None)):
+    auth(authorization)
+    digest = hashlib.sha256(body.content.encode("utf-8")).hexdigest()
+    try:
+        item = store.add_knowledge_document(body.title, body.content, body.source, content_hash=digest)
+        return {"ok": True, "document": item}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/v1/knowledge/upload")
+async def knowledge_upload(
+    file: UploadFile = File(...),
+    title: str = Form(default=""),
+    source: str = Form(default=""),
+    authorization: str | None = Header(default=None),
+):
+    auth(authorization)
+    filename = (file.filename or "upload.txt").replace("\\", "/").split("/")[-1][:255]
+    raw = await file.read(knowledge.MAX_UPLOAD_BYTES + 1)
+    await file.close()
+    try:
+        text = knowledge.extract_text(filename, raw)
+        digest = hashlib.sha256(raw).hexdigest()
+        doc_title = title.strip() or filename
+        item = store.add_knowledge_document(doc_title, text, source, filename, digest)
+        return {"ok": True, "document": item, "extracted_characters": len(text)}
+    except (ValueError, ImportError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/v1/knowledge/search")
+async def knowledge_search(body: KnowledgeSearch, authorization: str | None = Header(default=None)):
+    auth(authorization)
+    return {"results": store.search_knowledge(body.query, body.limit)}
+
+
+@app.delete("/v1/knowledge/documents/{doc_id}")
+async def knowledge_delete(doc_id: str, authorization: str | None = Header(default=None)):
+    auth(authorization)
+    if not store.delete_knowledge_document(doc_id):
+        raise HTTPException(status_code=404, detail="Knowledge document not found")
+    return {"ok": True, "deleted": doc_id}
 
 
 @app.post("/v1/chat/completions")
