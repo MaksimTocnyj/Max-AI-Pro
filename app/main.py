@@ -125,6 +125,19 @@ class AppShare(BaseModel):
     messages: list[dict] = Field(min_length=1, max_length=40)
 
 
+class ProfileUpdate(BaseModel):
+    display_name: str = Field(default="", max_length=60)
+
+
+class PasswordResetRequest(BaseModel):
+    email: str = Field(min_length=3, max_length=254)
+
+
+class PasswordReset(BaseModel):
+    token: str = Field(min_length=20, max_length=200)
+    new_password: str = Field(min_length=10, max_length=128)
+
+
 class PasswordChange(BaseModel):
     current_password: str = Field(min_length=1, max_length=128)
     new_password: str = Field(min_length=10, max_length=128)
@@ -463,6 +476,35 @@ async def account_change_password(body: PasswordChange, authorization: str | Non
     user = accounts.verify_token(authorization[7:])
     accounts.change_password(user["id"], body.current_password, body.new_password)
     return {"ok": True, "message": "Пароль изменён. Для защиты аккаунта выйдите и войдите снова на других устройствах."}
+
+
+@app.patch("/v1/auth/profile")
+async def account_update_profile(body: ProfileUpdate, authorization: str | None = Header(default=None)):
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Account session required")
+    user = accounts.verify_token(authorization[7:])
+    return {"user": accounts.update_profile(user["id"], body.display_name)}
+
+
+@app.post("/v1/auth/password-reset/request")
+async def account_password_reset_request(body: PasswordResetRequest):
+    if not emailer.smtp_configured():
+        raise HTTPException(status_code=503, detail="Сброс пароля по email пока не настроен владельцем.")
+    raw = accounts.create_password_reset(body.email)
+    if raw:
+        link = config.APP_PUBLIC_URL + "/app/?reset=" + raw
+        try:
+            await asyncio.to_thread(emailer.send_password_reset, body.email.strip().lower(), link)
+        except Exception:
+            logger.exception("Password reset email delivery failed")
+            raise HTTPException(status_code=503, detail="Не удалось отправить письмо. Попробуйте позже.")
+    return {"ok": True, "message": "Если аккаунт существует, письмо со ссылкой для сброса отправлено."}
+
+
+@app.post("/v1/auth/password-reset/confirm")
+async def account_password_reset_confirm(body: PasswordReset):
+    accounts.reset_password(body.token, body.new_password)
+    return {"ok": True, "message": "Пароль обновлён. Теперь войдите с новым паролем."}
 
 
 @app.get("/v1/auth/me")
