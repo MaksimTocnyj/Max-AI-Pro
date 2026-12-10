@@ -21,3 +21,6 @@ VK_APP_SECRET = os.getenv('VK_APP_SECRET', '').strip()
 VK_LAUNCH_TTL_SECONDS = int(os.getenv('VK_LAUNCH_TTL_SECONDS', '900'))
 
 MAX_OUTPUT_TOKENS = int(os.getenv('MAX_OUTPUT_TOKENS', '1024'))
+
+SEARXNG_URL = os.getenv("SEARXNG_URL", "").rstrip("/")
+MAX_ADMIN_API_KEYS = [x.strip() for x in os.getenv("MAX_ADMIN_API_KEYS", "").split(",") if x.strip()]
