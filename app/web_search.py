@@ -157,3 +157,31 @@ async def open_web_page(url: str):
     text = "\n".join(line.strip() for line in text.splitlines() if line.strip())
     return {"url": response_url, "title": title, "content": text[:MAX_PAGE_CHARS],
             "truncated": len(text) > MAX_PAGE_CHARS, "content_type": content_type}
+
+
+async def research_web(query: str, limit: int = 6, pages: int = 2):
+    """Search, open a small set of top public sources, and return source-linked extracts."""
+    found = await search_web(query, limit)
+    if found.get("error"):
+        return found
+    selected = (found.get("results") or [])[:max(1, min(int(pages), 3))]
+    semaphore = asyncio.Semaphore(2)
+
+    async def read_source(item):
+        async with semaphore:
+            try:
+                page = await open_web_page(item["url"])
+                if page.get("error"):
+                    return {"title": item["title"], "url": item["url"], "error": page["error"]}
+                return {"title": page.get("title") or item["title"], "url": page["url"],
+                        "published": item.get("published"), "search_snippet": item.get("snippet", ""),
+                        "content": (page.get("content") or "")[:5000],
+                        "truncated": page.get("truncated", False)}
+            except Exception as exc:
+                return {"title": item.get("title", "Source"), "url": item.get("url", ""),
+                        "error": str(exc)[:240]}
+
+    pages_data = await asyncio.gather(*(read_source(item) for item in selected))
+    return {"query": found["query"], "search_results": found.get("results", []),
+            "sources_opened": len([p for p in pages_data if p.get("content")]),
+            "sources": pages_data}
