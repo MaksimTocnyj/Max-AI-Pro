@@ -33,9 +33,9 @@ class EvolutionEngine:
             o.fitness=1/(1+loss)-.04*complexity-.03*energy; o.metrics.update({"validation_loss":loss,"fitness":o.fitness})
         people.sort(key=lambda x:x.fitness,reverse=True); next_gen=[]
         for p in people[:2]:
-            clone=Organism(Genome.from_dict(p.genome.to_dict()),str(uuid.uuid4())); clone.energy=p.energy; next_gen.append(clone)
+            clone=Organism(Genome.from_dict(p.genome.to_dict()),str(uuid.uuid4())); clone.energy=p.energy; clone.fitness=p.fitness; clone.metrics=dict(p.metrics); next_gen.append(clone)
         while len(next_gen)<self.POPULATION:
-            a=self._tournament(people); b=self._tournament(people); g=Genome.crossover(a.genome,b.genome,self.rng) if self.rng.random()<.45 else Genome.from_dict(a.genome.to_dict()); next_gen.append(Organism(g.mutated(self.rng),str(uuid.uuid4())))
+            a=self._tournament(people); b=self._tournament(people); g=Genome.crossover(a.genome,b.genome,self.rng) if self.rng.random()<.45 else Genome.from_dict(a.genome.to_dict()); child=Organism(g.mutated(self.rng),str(uuid.uuid4())); child.fitness=a.fitness; child.metrics={"inherited_fitness":a.fitness}; next_gen.append(child)
         self._save(next_gen); generation=max(p.genome.generation for p in people)+1
         pairs=[abs(a.genome.hidden_units-b.genome.hidden_units)+(a.genome.activation!=b.genome.activation) for i,a in enumerate(people) for b in people[i+1:]]; diversity=sum(pairs)/max(1,len(pairs))
         with self.connect() as c: c.execute("INSERT INTO evolution_runs(generation,population_size,best_fitness,mean_fitness,diversity) VALUES(?,?,?,?,?)",(generation,len(people),people[0].fitness,sum(p.fitness for p in people)/len(people),diversity))
