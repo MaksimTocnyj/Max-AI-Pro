@@ -7,7 +7,7 @@ import httpx
 from fastapi import FastAPI, Header, HTTPException, UploadFile, File, Form
 from pydantic import BaseModel, Field
 
-from . import config, store, engine, mcp_client, model_registry, knowledge
+from . import config, store, engine, mcp_client, model_registry, knowledge, knowledge_seed
 
 logger = logging.getLogger("max_ai.api")
 
@@ -15,6 +15,7 @@ logger = logging.getLogger("max_ai.api")
 @asynccontextmanager
 async def lifespan(app):
     store.init_db()
+    knowledge_seed.seed_knowledge()
     yield
 
 
