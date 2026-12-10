@@ -30,6 +30,18 @@ def init_db():
         )''')
         c.execute('CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY, client TEXT, user TEXT, role TEXT, content TEXT)')
         c.execute('CREATE INDEX IF NOT EXISTS msg_idx ON messages(client,user,id)')
+        c.execute('''CREATE TABLE IF NOT EXISTS app_files (
+            id TEXT PRIMARY KEY, account_id TEXT NOT NULL, filename TEXT NOT NULL,
+            mime_type TEXT DEFAULT '', extracted_text TEXT NOT NULL,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP
+        )''')
+        c.execute('CREATE INDEX IF NOT EXISTS app_files_owner_idx ON app_files(account_id,created_at)')
+        c.execute('''CREATE TABLE IF NOT EXISTS shared_items (
+            slug TEXT PRIMARY KEY, account_id TEXT NOT NULL, title TEXT NOT NULL,
+            payload TEXT NOT NULL, created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            revoked_at TEXT DEFAULT NULL
+        )''')
+        c.execute('CREATE INDEX IF NOT EXISTS shared_items_owner_idx ON shared_items(account_id,created_at)')
         c.execute('CREATE TABLE IF NOT EXISTS user_settings (client TEXT, user TEXT, key TEXT, value TEXT, PRIMARY KEY(client,user,key))')
         c.execute('''CREATE TABLE IF NOT EXISTS knowledge_documents (
             id TEXT PRIMARY KEY, title TEXT NOT NULL, source TEXT DEFAULT '',
@@ -199,3 +211,40 @@ def has_pending_improvement():
     with connect() as c:
         row = c.execute("SELECT 1 FROM improvement_proposals WHERE status='pending' LIMIT 1").fetchone()
     return bool(row)
+
+
+def save_app_file(file_id, account_id, filename, mime_type, extracted_text):
+    with connect() as c:
+        c.execute("INSERT INTO app_files(id,account_id,filename,mime_type,extracted_text) VALUES(?,?,?,?,?)",
+                  (file_id, account_id, filename[:255], mime_type[:150], extracted_text[:200000]))
+
+
+def get_app_files(file_ids, account_id):
+    if not file_ids:
+        return []
+    ids = list(dict.fromkeys(str(x) for x in file_ids))[:5]
+    placeholders = ",".join("?" for _ in ids)
+    with connect() as c:
+        rows = c.execute(f"SELECT id,filename,mime_type,extracted_text FROM app_files WHERE account_id=? AND id IN ({placeholders})",
+                         [account_id, *ids]).fetchall()
+    return [dict(row) for row in rows]
+
+
+def create_shared_item(slug, account_id, title, payload):
+    with connect() as c:
+        c.execute("INSERT INTO shared_items(slug,account_id,title,payload) VALUES(?,?,?,?)",
+                  (slug, account_id, title[:180], payload))
+
+
+def get_shared_item(slug):
+    with connect() as c:
+        row = c.execute("SELECT title,payload,created_at FROM shared_items WHERE slug=? AND revoked_at IS NULL",
+                        (slug,)).fetchone()
+    return dict(row) if row else None
+
+
+def revoke_shared_item(slug, account_id):
+    with connect() as c:
+        cur = c.execute("UPDATE shared_items SET revoked_at=CURRENT_TIMESTAMP WHERE slug=? AND account_id=? AND revoked_at IS NULL",
+                        (slug, account_id))
+        return cur.rowcount > 0
