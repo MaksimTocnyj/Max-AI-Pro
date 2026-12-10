@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager
 
 import httpx
 from fastapi import FastAPI, Header, HTTPException, UploadFile, File, Form
+from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from . import config, store, engine, mcp_client, model_registry, knowledge, knowledge_seed
@@ -22,7 +23,8 @@ async def lifespan(app):
     yield
 
 
-app = FastAPI(title="Max AI Platform API", version="1.4.0", lifespan=lifespan)
+app = FastAPI(title="Max AI Platform API", version="1.5.0", lifespan=lifespan)
+app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_credentials=False, allow_methods=["GET", "POST", "DELETE", "OPTIONS"], allow_headers=["Authorization", "Content-Type"])
 
 
 class Chat(BaseModel):
