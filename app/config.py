@@ -42,3 +42,6 @@ APP_PUBLIC_URL = os.getenv("APP_PUBLIC_URL", "https://max-ai-api-production.up.r
 MODEL_TIMEOUT = float(os.getenv("MODEL_TIMEOUT", "90"))
 
 MAX_INTEGRATION_API_KEYS = [x.strip() for x in os.getenv("MAX_INTEGRATION_API_KEYS", "").split(",") if x.strip()]
+
+# Dedicated server-to-server credential for the AI Blogger integration.
+MAX_AI_BLOGGER_API_KEY = os.getenv("MAX_AI_BLOGGER_API_KEY", "").strip()
