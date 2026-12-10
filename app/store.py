@@ -55,6 +55,17 @@ def init_db():
             chunk_text, doc_id UNINDEXED, title UNINDEXED, source UNINDEXED,
             tokenize='unicode61'
         )''')
+        c.execute('''CREATE TABLE IF NOT EXISTS account_knowledge_documents (
+            id TEXT PRIMARY KEY, account_id TEXT NOT NULL, title TEXT NOT NULL,
+            source TEXT DEFAULT '', filename TEXT DEFAULT '', content_hash TEXT NOT NULL,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP, chunk_count INTEGER DEFAULT 0
+        )''')
+        c.execute('CREATE UNIQUE INDEX IF NOT EXISTS account_knowledge_hash_idx ON account_knowledge_documents(account_id,content_hash)')
+        c.execute('CREATE INDEX IF NOT EXISTS account_knowledge_owner_idx ON account_knowledge_documents(account_id,created_at)')
+        c.execute('''CREATE VIRTUAL TABLE IF NOT EXISTS account_knowledge_fts USING fts5(
+            chunk_text, account_id UNINDEXED, doc_id UNINDEXED, title UNINDEXED, source UNINDEXED,
+            tokenize='unicode61'
+        )''')
         c.execute('''CREATE TABLE IF NOT EXISTS feedback (
             id INTEGER PRIMARY KEY AUTOINCREMENT, client TEXT NOT NULL, user TEXT NOT NULL,
             rating INTEGER NOT NULL, comment TEXT DEFAULT '', created_at TEXT DEFAULT CURRENT_TIMESTAMP
@@ -174,6 +185,70 @@ def delete_knowledge_document(doc_id):
         cur = c.execute('DELETE FROM knowledge_documents WHERE id=?',(doc_id,))
         return cur.rowcount > 0
 
+
+
+
+def add_account_knowledge_document(account_id, title, text, source='', filename='', content_hash=''):
+    """Add a private knowledge document belonging to one authenticated account."""
+    from .knowledge import split_chunks
+    chunks = split_chunks(text)
+    if not chunks:
+        raise ValueError("Document contains no indexable text")
+    digest = content_hash or __import__("hashlib").sha256(text.encode("utf-8")).hexdigest()
+    with connect() as c:
+        existing = c.execute("SELECT id,title,source,filename,chunk_count FROM account_knowledge_documents WHERE account_id=? AND content_hash=?",
+                              (account_id, digest)).fetchone()
+        if existing:
+            return {"id": existing["id"], "title": existing["title"], "source": existing["source"],
+                    "filename": existing["filename"], "chunks": existing["chunk_count"], "duplicate": True}
+        doc_id = str(uuid.uuid4())
+        c.execute("INSERT INTO account_knowledge_documents(id,account_id,title,source,filename,content_hash,chunk_count) VALUES(?,?,?,?,?,?,?)",
+                  (doc_id, account_id, title[:300], source[:2000], filename[:255], digest, len(chunks)))
+        c.executemany("INSERT INTO account_knowledge_fts(chunk_text,account_id,doc_id,title,source) VALUES(?,?,?,?,?)",
+                      [(part, account_id, doc_id, title[:300], source[:2000]) for part in chunks])
+    return {"id": doc_id, "title": title[:300], "source": source, "filename": filename,
+            "chunks": len(chunks), "duplicate": False}
+
+
+def search_account_knowledge(account_id, query, limit=4):
+    terms = re.findall(r'[\\w-]{2,}', str(query).lower(), flags=re.UNICODE)[:16]
+    if not terms:
+        return []
+    match = ' OR '.join('"' + term.replace('"', '""') + '"' for term in terms)
+    with connect() as c:
+        rows = c.execute('''SELECT doc_id,title,source,chunk_text,
+                                   snippet(account_knowledge_fts,0,'[',']',' … ',32) AS excerpt,
+                                   bm25(account_knowledge_fts) AS score
+                            FROM account_knowledge_fts
+                            WHERE account_knowledge_fts MATCH ? AND account_id=?
+                            ORDER BY score LIMIT ?''',
+                         (match, account_id, max(1, min(int(limit), 8)))).fetchall()
+    return [dict(row) for row in rows]
+
+
+def list_account_knowledge_documents(account_id, limit=100):
+    with connect() as c:
+        rows = c.execute("SELECT id,title,source,filename,created_at,chunk_count FROM account_knowledge_documents WHERE account_id=? ORDER BY created_at DESC LIMIT ?",
+                         (account_id, max(1, min(int(limit), 200)))).fetchall()
+    return [dict(row) for row in rows]
+
+
+def account_knowledge_stats(account_id):
+    with connect() as c:
+        row = c.execute("SELECT COUNT(*) AS documents,COALESCE(SUM(chunk_count),0) AS chunks FROM account_knowledge_documents WHERE account_id=?",
+                        (account_id,)).fetchone()
+    return {"documents": int(row["documents"]), "chunks": int(row["chunks"])}
+
+
+def delete_account_knowledge_document(account_id, doc_id):
+    with connect() as c:
+        row = c.execute("SELECT id FROM account_knowledge_documents WHERE account_id=? AND id=?",
+                        (account_id, doc_id)).fetchone()
+        if not row:
+            return False
+        c.execute("DELETE FROM account_knowledge_fts WHERE account_id=? AND doc_id=?", (account_id, doc_id))
+        c.execute("DELETE FROM account_knowledge_documents WHERE account_id=? AND id=?", (account_id, doc_id))
+        return True
 
 
 def save_feedback(client, user, rating, comment=''):
