@@ -3,7 +3,7 @@ import base64, hashlib, hmac, json, re, secrets, time, uuid
 from fastapi import HTTPException
 from . import config, store
 
-EMAIL_RE = re.compile(r"^[^\\s@]{1,64}@[^\\s@]{1,190}\\.[^\\s@]{2,63}$")
+EMAIL_RE = re.compile(r"^[^\s@]{1,64}@[^\s@]{1,190}\.[^\s@]{2,63}$")
 
 
 def _b64(data: bytes) -> str:
