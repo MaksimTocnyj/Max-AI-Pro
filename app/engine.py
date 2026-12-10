@@ -1,9 +1,63 @@
+import asyncio
 import json
+import logging
 import httpx
 from . import config, store, mcp_client, model_registry, web_search
 
+logger = logging.getLogger("max_ai.engine")
+
 MAX_TOOL_ROUNDS = 4
 MODEL_TIMEOUT = float(getattr(config, "MODEL_TIMEOUT", 300))
+
+
+async def warmup_model(retries=6, retry_delay=10):
+    """Load the default Ollama model before the first interactive chat request."""
+    if not config.MODEL_BASE_URL:
+        logger.warning("Inference warm-up skipped: MODEL_BASE_URL is empty")
+        return False
+    model = model_registry.get_model("max-fast")["model"]
+    base_url = config.MODEL_BASE_URL.rstrip("/")
+    native_base = base_url[:-3] if base_url.endswith("/v1") else base_url
+    headers = {"Authorization": f"Bearer {config.MODEL_API_KEY}"} if config.MODEL_API_KEY else {}
+    for attempt in range(1, retries + 1):
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(MODEL_TIMEOUT, connect=15)) as client:
+                response = await client.post(
+                    native_base + "/api/generate",
+                    headers=headers,
+                    json={
+                        "model": model,
+                        "prompt": "Ответь одним словом: готов.",
+                        "stream": False,
+                        "keep_alive": "24h",
+                        "options": {"num_predict": 1},
+                    },
+                )
+                if response.status_code in (404, 405):
+                    response = await client.post(
+                        base_url + "/chat/completions",
+                        headers=headers,
+                        json={
+                            "model": model,
+                            "messages": [{"role": "user", "content": "Reply with OK."}],
+                            "temperature": 0,
+                            "max_tokens": 1,
+                        },
+                    )
+                response.raise_for_status()
+            logger.info("Inference model warm-up completed for %s", model)
+            return True
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning(
+                "Inference model warm-up attempt %s/%s failed: %s",
+                attempt, retries, str(exc)[:300],
+            )
+            if attempt < retries:
+                await asyncio.sleep(retry_delay)
+    logger.error("Inference model warm-up failed after %s attempts", retries)
+    return False
 
 
 def _builtin_tools():
@@ -109,9 +163,10 @@ async def reply(client_id, user_id, message, model_id=None, external_history=Non
     ]
     headers = {"Authorization": f"Bearer {config.MODEL_API_KEY}"} if config.MODEL_API_KEY else {}
     try:
-        tools, mcp_errors = await mcp_client.list_tools()
+        tools, mcp_errors = await asyncio.wait_for(mcp_client.list_tools(), timeout=8)
     except Exception as exc:
-        # A broken optional MCP connector must never take down ordinary chat.
+        # Optional connectors must never delay ordinary chat indefinitely.
+        logger.warning("MCP discovery skipped for this request: %s", str(exc)[:300])
         tools, mcp_errors = [], [{"server": "configuration", "error": str(exc)[:300]}]
     tool_map = {f"mcp__{t['server']}__{t['name']}": t for t in tools}
     payload = {
