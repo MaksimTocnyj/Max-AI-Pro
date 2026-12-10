@@ -55,7 +55,7 @@ async def start(update:Update,context:ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text('Привет! Я Max AI — самостоятельный ИИ-помощник. Открой веб-приложение кнопкой ниже или пиши прямо в чат. Также можно отправить голос или фото.', reply_markup=main_keyboard())
 
 async def help_command(update:Update,context:ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text('Я отвечаю на вопросы, учитываю контекст диалога и ищу сведения в подключённой базе знаний.\n\n/reset — очистить историю.\n/voice_consent — подтвердить право на использование образца своего голоса.\n/voice_off — выключить голосовой профиль.\n/adult — правила взрослого режима.\n/adult_accept — включить взрослый тон после подтверждения совершеннолетия.\n/adult_off — выключить.\n/image описание — создать изображение (если подключён медиа-движок).\n/say текст — озвучить текст сохранённым голосом.')
+    await update.message.reply_text('Я отвечаю на вопросы, учитываю контекст диалога и подключённую базу знаний.\n\n🚀 Открыть Max AI — полноценный веб-интерфейс.\n🧹 Сбросить диалог — очистить историю.\n/voice_consent — разрешить создание профиля собственного голоса.\n/voice_off — выключить голосовой профиль.\n/adult — настройки взрослого стиля.\n/image описание — создать изображение.\n/say текст — озвучить текст.', reply_markup=main_keyboard())
 
 async def reset(update:Update,context:ContextTypes.DEFAULT_TYPE):
     if not update.message or not update.effective_user: return
@@ -177,7 +177,7 @@ async def admin(update:Update,context:ContextTypes.DEFAULT_TYPE):
     if not is_owner(update):
         await update.message.reply_text('Команда доступна только владельцу.')
         return
-    await update.message.reply_text('Панель владельца Max AI\nСтатус: бот запущен.\nКоманды: /start, /reset, /admin')
+    await update.message.reply_text('Панель владельца Max AI\nПубличный профиль: '+config.OWNER_VK_PROFILE_URL+'\nПолный кабинет доступен через кнопку «🚀 Открыть Max AI».', reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton('Открыть профиль VK', url=config.OWNER_VK_PROFILE_URL)]]))
 
 def main():
     store.init_db()
