@@ -153,7 +153,7 @@ async def open_web_page(url: str):
         parser = _TextExtractor()
         parser.feed(raw)
         title = parser.title or response_url[:300]
-        text = "\\n".join(parser.parts)
-    text = "\\n".join(line.strip() for line in text.splitlines() if line.strip())
+        text = "\n".join(parser.parts)
+    text = "\n".join(line.strip() for line in text.splitlines() if line.strip())
     return {"url": response_url, "title": title, "content": text[:MAX_PAGE_CHARS],
             "truncated": len(text) > MAX_PAGE_CHARS, "content_type": content_type}
