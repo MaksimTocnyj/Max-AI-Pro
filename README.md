@@ -1,20 +1,23 @@
 # Max AI Pro
 
-Самостоятельное AI-ядро и универсальный API-плагин для подключаемых ботов и приложений.
+Самостоятельная AI-платформа: собственное ядро, API, Telegram-клиент, память диалога и подключаемые MCP-инструменты.
 
-## Архитектура
+## Компоненты
 - Max AI API — единая точка входа для клиентов.
+- Self-hosted inference — собственная развёрнутая open-weight модель; API не проксирует запросы к внешним AI-провайдерам.
 - Telegram adapter — первый канал общения.
-- История изолируется по `client_id` и `user_id`.
-- AI-Blogger и другие приложения подключаются как клиенты через Bearer API key.
+- Conversation store — история изолируется по `client_id` и `user_id`.
+- MCP connector — обнаружение инструментов и вызовы удалённых MCP-серверов по Streamable HTTP.
 
-## Модель
-Проект не маскирует сторонний AI API под собственную модель. Укажите endpoint собственной развёрнутой open-weight модели через `MODEL_BASE_URL` и `MODEL_NAME`. Railway запускает API и Telegram worker; тяжёлую модель обычно следует размещать на отдельном GPU-инференс-сервере.
+## MCP
+Настройте `MCP_SERVERS_JSON` в Railway Variables. Пример и ограничения безопасности: [docs/MCP_CONNECTORS.md](docs/MCP_CONNECTORS.md).
 
-## Railway
-Создайте два сервиса из этого репозитория: `max-ai-api` с `RUN_TELEGRAM_BOT=false` и `max-ai-telegram` с `RUN_TELEGRAM_BOT=true`. Обоим задайте `MODEL_BASE_URL`, `MODEL_NAME`, `MODEL_API_KEY`, `MAX_API_KEYS`, `DATABASE_PATH=/data/max_ai.sqlite3`; Telegram-сервису также `TELEGRAM_BOT_TOKEN`. Для API подключите постоянный Volume по `/data`.
+Проверка доступных инструментов: `GET /v1/mcp/tools` с Bearer API key. Модель может автоматически использовать только инструменты, помеченные MCP `readOnlyHint: true`. Изменяющие данные действия заблокированы до появления отдельного механизма подтверждения.
 
 ## API
-`POST /v1/chat/completions` с заголовком `Authorization: Bearer <key>` и телом `{"client_id":"ai-blogger","user_id":"123","message":"Привет"}`.
+`POST /v1/chat/completions` с заголовком `Authorization: Bearer <key>` и телом `{"client_id":"ai-blogger","user_id":"123","message":"Привет" }`.
 
-Подробности: `docs/DEPLOY_RAILWAY_RU.md` и `docs/PLUGIN_CONTRACT.md`.
+Документация API: `/docs`. Проверка готовности модели: `/health/ready`.
+
+## Ограничения текущей версии
+Это ранняя платформа, а не модель уровня всех мировых ИИ. Качество зависит от выбранной self-hosted модели и доступных вычислительных ресурсов. Сейчас MCP-серверы подключаются оператором через Railway Variables; пользовательского каталога плагинов, OAuth-коннектора и панели согласования опасных действий пока нет.
