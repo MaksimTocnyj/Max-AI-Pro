@@ -1,4 +1,4 @@
-"""Email/password accounts with mandatory email verification and signed sessions."""
+"""Email/password accounts with optional email verification and signed sessions."""
 import base64, hashlib, hmac, json, re, secrets, time, uuid
 from fastapi import HTTPException
 from . import config, store
@@ -138,4 +138,4 @@ def login(email: str, password: str) -> dict:
         c.execute("DELETE FROM auth_attempts WHERE email=?", (email,))
     return {"access_token": _issue_token(row["id"], row["email"]), "token_type": "bearer",
             "expires_in": config.AUTH_TOKEN_TTL_SECONDS,
-            "user": {"id": row["id"], "email": row["email"], "email_verified": True}}
+            "user": {"id": row["id"], "email": row["email"], "email_verified": bool(row["email_verified"])}}
