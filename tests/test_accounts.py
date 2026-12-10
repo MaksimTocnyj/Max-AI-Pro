@@ -60,3 +60,25 @@ def test_login_attempts_are_limited():
     with pytest.raises(HTTPException) as error:
         accounts.login("test@example.com", "wrong-password")
     assert error.value.status_code == 429
+
+
+
+def test_change_password_requires_current_password_and_updates_credentials():
+    created = accounts.register("change@example.com", "old-correct-password")
+    account_id = created["user"]["id"]
+    with pytest.raises(HTTPException) as error:
+        accounts.change_password(account_id, "wrong-password", "new-correct-password")
+    assert error.value.status_code == 401
+
+    accounts.change_password(account_id, "old-correct-password", "new-correct-password")
+    with pytest.raises(HTTPException) as error:
+        accounts.login("change@example.com", "old-correct-password")
+    assert error.value.status_code == 401
+    assert accounts.login("change@example.com", "new-correct-password")["access_token"]
+
+
+def test_change_password_rejects_short_new_password():
+    created = accounts.register("short@example.com", "old-correct-password")
+    with pytest.raises(HTTPException) as error:
+        accounts.change_password(created["user"]["id"], "old-correct-password", "short")
+    assert error.value.status_code == 422
