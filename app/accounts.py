@@ -139,3 +139,27 @@ def login(email: str, password: str) -> dict:
     return {"access_token": _issue_token(row["id"], row["email"]), "token_type": "bearer",
             "expires_in": config.AUTH_TOKEN_TTL_SECONDS,
             "user": {"id": row["id"], "email": row["email"], "email_verified": bool(row["email_verified"])}}
+
+
+
+def change_password(account_id: str, current_password: str, new_password: str) -> None:
+    """Change an account password after verifying the current credential."""
+    if len(new_password) < 10 or len(new_password) > 128:
+        raise HTTPException(status_code=422, detail="Новый пароль должен содержать от 10 до 128 символов")
+    with store.connect() as c:
+        row = c.execute(
+            "SELECT password_hash,password_salt FROM accounts WHERE id=?",
+            (account_id,),
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Аккаунт не найден")
+        candidate = _password_hash(current_password[:128], _unb64(row["password_salt"]))
+        if not hmac.compare_digest(candidate, row["password_hash"]):
+            raise HTTPException(status_code=401, detail="Текущий пароль указан неверно")
+        salt = secrets.token_bytes(16)
+        c.execute(
+            "UPDATE accounts SET password_hash=?,password_salt=? WHERE id=?",
+            (_password_hash(new_password, salt), _b64(salt), account_id),
+        )
+        # One-time verification links must not survive a credential change.
+        c.execute("DELETE FROM email_verification_tokens WHERE account_id=?", (account_id,))
