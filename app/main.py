@@ -1,6 +1,9 @@
 import hashlib
 import hmac
 import logging
+import time
+import base64
+from urllib.parse import urlencode
 from contextlib import asynccontextmanager
 
 import httpx
@@ -27,6 +30,11 @@ class Chat(BaseModel):
     user_id: str = Field(min_length=1, max_length=150)
     message: str = Field(min_length=1, max_length=12000)
     model: str | None = Field(default=None, max_length=100)
+
+
+class VKChat(BaseModel):
+    launch_params: dict[str, str]
+    message: str = Field(min_length=1, max_length=12000)
 
 
 class KnowledgeDocument(BaseModel):
@@ -139,6 +147,44 @@ async def knowledge_delete(doc_id: str, authorization: str | None = Header(defau
     if not store.delete_knowledge_document(doc_id):
         raise HTTPException(status_code=404, detail="Knowledge document not found")
     return {"ok": True, "deleted": doc_id}
+
+
+
+def verify_vk_launch(params: dict[str, str]) -> str:
+    if not config.VK_APP_ID or not config.VK_APP_SECRET:
+        raise HTTPException(status_code=503, detail="VK Mini App authentication is not configured")
+    if not isinstance(params, dict) or len(params) > 80:
+        raise HTTPException(status_code=401, detail="Invalid VK launch parameters")
+    clean = {str(k): str(v) for k, v in params.items() if str(k).startswith("vk_")}
+    signature = str(params.get("sign", ""))
+    if not signature or clean.get("vk_app_id") != config.VK_APP_ID:
+        raise HTTPException(status_code=401, detail="Invalid VK launch signature")
+    try:
+        timestamp = int(clean.get("vk_ts", "0"))
+        now = int(time.time())
+        if timestamp > now + 60 or now - timestamp > config.VK_LAUNCH_TTL_SECONDS:
+            raise ValueError("expired")
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=401, detail="VK launch parameters expired or invalid")
+    signed = urlencode(sorted(clean.items()))
+    digest = hmac.new(config.VK_APP_SECRET.encode(), signed.encode(), hashlib.sha256).digest()
+    expected = base64.urlsafe_b64encode(digest).decode().rstrip("=")
+    if not hmac.compare_digest(signature, expected):
+        raise HTTPException(status_code=401, detail="Invalid VK launch signature")
+    user_id = clean.get("vk_user_id", "")
+    if not user_id.isdigit() or len(user_id) > 20:
+        raise HTTPException(status_code=401, detail="Invalid VK user ID")
+    return user_id
+
+@app.post("/v1/vk/chat")
+async def vk_chat(body: VKChat):
+    user_id = verify_vk_launch(body.launch_params)
+    try:
+        answer = await engine.reply("vk-mini-app", user_id, body.message)
+    except Exception:
+        logger.exception("VK inference request failed for user_id=%s", user_id)
+        raise HTTPException(status_code=502, detail="Max AI model could not process the request")
+    return {"answer": answer, "user_id": user_id}
 
 
 @app.post("/v1/chat/completions")
