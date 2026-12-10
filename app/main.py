@@ -687,8 +687,7 @@ async def openai_compatible_chat(body: OpenAIChat, authorization: str | None = H
         raise HTTPException(status_code=502, detail="Max AI model could not process the request")
     return {"id": "chatcmpl-" + secrets.token_hex(12), "object": "chat.completion",
             "created": int(time.time()), "model": profile["id"],
-            "choices": [{"index": 0, "message": {"role": "assistant", "content": answer}, "finish_reason": "stop"}],
-            "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}}
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": answer}, "finish_reason": "stop"}]}
 
 @app.post("/v1/sessions/reset")
 async def reset(client_id: str, user_id: str, authorization: str | None = Header(default=None)):
