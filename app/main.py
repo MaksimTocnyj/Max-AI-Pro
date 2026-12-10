@@ -89,6 +89,10 @@ class AppChat(BaseModel):
     file_ids: list[str] = Field(default_factory=list, max_length=5)
 
 
+class AppChatRename(BaseModel):
+    title: str = Field(min_length=1, max_length=100)
+
+
 class AppShare(BaseModel):
     title: str = Field(default="Диалог Max AI", max_length=180)
     messages: list[dict] = Field(min_length=1, max_length=40)
@@ -381,7 +385,23 @@ async def account_chats(authorization: str | None = Header(default=None)):
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="Account session required")
     user = accounts.verify_token(authorization[7:])
-    return {"chats": store.list_app_chats(user["id"], 50)}
+    items = store.list_app_chats(user["id"], 100)
+    for item in items:
+        item["title"] = store.get_app_chat_title(user["id"], item["id"], item["title"])
+    return {"chats": items}
+
+
+@app.patch("/v1/app/chats/{chat_id}")
+async def account_rename_chat(chat_id: str, body: AppChatRename, authorization: str | None = Header(default=None)):
+    if not chat_id or len(chat_id) > 64 or not all(ch.isalnum() or ch in "_-" for ch in chat_id):
+        raise HTTPException(status_code=400, detail="Invalid chat ID")
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Account session required")
+    user = accounts.verify_token(authorization[7:])
+    if not store.history("max-app-" + chat_id, user["id"]):
+        raise HTTPException(status_code=404, detail="Чат не найден")
+    title = store.set_app_chat_title(user["id"], chat_id, body.title.strip())
+    return {"ok": True, "title": title}
 
 
 @app.delete("/v1/app/chats/{chat_id}")
