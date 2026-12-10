@@ -89,6 +89,10 @@ class AppChat(BaseModel):
     file_ids: list[str] = Field(default_factory=list, max_length=5)
 
 
+class ApiKeyCreate(BaseModel):
+    name: str = Field(default="Моё приложение", min_length=1, max_length=80)
+
+
 class AppChatRename(BaseModel):
     title: str = Field(min_length=1, max_length=100)
 
@@ -127,14 +131,18 @@ class TelegramWebAppProposal(TelegramWebAppRequest):
     proposal_id: str = Field(min_length=1, max_length=100)
 
 def auth(value: str | None) -> None:
-    if not config.MAX_API_KEYS:
-        raise HTTPException(status_code=503, detail="API authentication is not configured")
     if not value or not value.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="Invalid API key")
     supplied = value[7:]
     allowed_keys = config.MAX_API_KEYS + getattr(config, "MAX_INTEGRATION_API_KEYS", [])
-    if not any(hmac.compare_digest(supplied, key) for key in allowed_keys):
-        raise HTTPException(status_code=401, detail="Invalid API key")
+    if any(hmac.compare_digest(supplied, key) for key in allowed_keys):
+        return
+    digest = hashlib.sha256(supplied.encode("utf-8")).hexdigest()
+    if store.is_account_api_key_valid(digest):
+        return
+    if not allowed_keys:
+        raise HTTPException(status_code=503, detail="API authentication is not configured")
+    raise HTTPException(status_code=401, detail="Invalid API key")
 
 
 
@@ -330,6 +338,37 @@ async def account_models(authorization: str | None = Header(default=None)):
         raise HTTPException(status_code=401, detail="Account session required")
     accounts.verify_token(authorization[7:])
     return {"data": model_registry.available_models(), "default": "max-chat"}
+
+
+@app.get("/v1/app/api-keys")
+async def account_api_keys(authorization: str | None = Header(default=None)):
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Account session required")
+    user = accounts.verify_token(authorization[7:])
+    return {"keys": store.list_account_api_keys(user["id"])}
+
+
+@app.post("/v1/app/api-keys")
+async def account_create_api_key(body: ApiKeyCreate, authorization: str | None = Header(default=None)):
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Account session required")
+    user = accounts.verify_token(authorization[7:])
+    secret = "max_live_" + secrets.token_urlsafe(36)
+    key_id = secrets.token_urlsafe(12)
+    digest = hashlib.sha256(secret.encode("utf-8")).hexdigest()
+    store.add_account_api_key(user["id"], body.name.strip(), digest, secret[:15], key_id)
+    return {"ok": True, "id": key_id, "name": body.name.strip(), "api_key": secret,
+            "warning": "Ключ показывается только один раз. Сохрани его в менеджере секретов."}
+
+
+@app.delete("/v1/app/api-keys/{key_id}")
+async def account_revoke_api_key(key_id: str, authorization: str | None = Header(default=None)):
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Account session required")
+    user = accounts.verify_token(authorization[7:])
+    if not store.revoke_account_api_key(user["id"], key_id):
+        raise HTTPException(status_code=404, detail="Ключ не найден или уже отозван")
+    return {"ok": True}
 
 
 @app.post("/v1/app/chat")
