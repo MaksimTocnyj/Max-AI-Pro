@@ -44,6 +44,14 @@ class Chat(BaseModel):
     model: str | None = Field(default=None, max_length=100)
 
 
+class OpenAIChat(BaseModel):
+    model: str = Field(default="max-chat", max_length=100)
+    messages: list[dict] = Field(min_length=1, max_length=30)
+    user: str | None = Field(default=None, max_length=150)
+    temperature: float | None = Field(default=None, ge=0, le=2)
+    max_tokens: int | None = Field(default=None, ge=1, le=8192)
+
+
 class KnowledgeDocument(BaseModel):
     title: str = Field(min_length=1, max_length=300)
     content: str = Field(min_length=1, max_length=200000)
@@ -120,7 +128,8 @@ def auth(value: str | None) -> None:
     if not value or not value.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="Invalid API key")
     supplied = value[7:]
-    if not any(hmac.compare_digest(supplied, key) for key in config.MAX_API_KEYS):
+    allowed_keys = config.MAX_API_KEYS + getattr(config, "MAX_INTEGRATION_API_KEYS", [])
+    if not any(hmac.compare_digest(supplied, key) for key in allowed_keys):
         raise HTTPException(status_code=401, detail="Invalid API key")
 
 
@@ -624,6 +633,43 @@ async def chat(body: Chat, authorization: str | None = Header(default=None)):
             "choices": [{"index": 0, "message": {"role": "assistant", "content": answer},
                          "finish_reason": "stop"}]}
 
+
+@app.post("/v1/openai/chat/completions")
+async def openai_compatible_chat(body: OpenAIChat, authorization: str | None = Header(default=None)):
+    """OpenAI Chat Completions-compatible adapter for trusted first-party integrations."""
+    auth(authorization)
+    try:
+        profile = model_registry.get_model(body.model)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Unknown Max AI model profile")
+    clean_history = []
+    latest_user = None
+    system_parts = []
+    for item in body.messages[-30:]:
+        role = item.get("role")
+        content = item.get("content")
+        if not isinstance(content, str) or not content.strip():
+            continue
+        if role == "system":
+            system_parts.append(content[:4000])
+        elif role in {"user", "assistant"}:
+            if role == "user":
+                latest_user = content[:12000]
+            clean_history.append({"role": role, "content": content[:12000]})
+    if not latest_user:
+        raise HTTPException(status_code=400, detail="At least one user message is required")
+    context = clean_history[:-1] if clean_history and clean_history[-1]["role"] == "user" else clean_history
+    try:
+        answer = await engine.reply("max-openai-compatible", (body.user or "external-integration")[:150],
+            latest_user, profile["id"], external_history=context[-20:], save_history=False,
+            extra_system="\\n\\n".join(system_parts)[:8000])
+    except Exception:
+        logger.exception("OpenAI-compatible integration request failed")
+        raise HTTPException(status_code=502, detail="Max AI model could not process the request")
+    return {"id": "chatcmpl-" + secrets.token_hex(12), "object": "chat.completion",
+            "created": int(time.time()), "model": profile["id"],
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": answer}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}}
 
 @app.post("/v1/sessions/reset")
 async def reset(client_id: str, user_id: str, authorization: str | None = Header(default=None)):
