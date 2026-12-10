@@ -390,8 +390,7 @@ async def account_link_telegram(body: LinkTelegram, authorization: str | None = 
 @app.post('/v1/telegram/webapp/owner')
 async def telegram_webapp_owner(body: TelegramWebAppRequest):
     identity = verify_telegram_webapp(body.init_data)
-    return {'ok': True, 'is_owner': identity['is_owner'], 'user_id': identity['user_id'],
-            'is_owner': identity['is_owner']}
+    return {'ok': True, 'is_owner': identity['is_owner'], 'user_id': identity['user_id']}
 
 
 @app.post('/v1/telegram/webapp/chat')
