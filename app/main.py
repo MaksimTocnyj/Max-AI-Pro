@@ -15,7 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-from . import config, store, engine, mcp_client, model_registry, knowledge, knowledge_seed, learning, accounts, emailer
+from . import config, store, engine, mcp_client, model_registry, knowledge, knowledge_seed, learning, accounts, emailer, web_search
 from .evolution.api import router as evolution_router, configure as configure_evolution
 
 logger = logging.getLogger("max_ai.api")
@@ -64,6 +64,20 @@ class KnowledgeDocument(BaseModel):
 class KnowledgeSearch(BaseModel):
     query: str = Field(min_length=1, max_length=1000)
     limit: int = Field(default=5, ge=1, le=10)
+
+
+class WebSearchRequest(BaseModel):
+    query: str = Field(min_length=2, max_length=500)
+    limit: int = Field(default=5, ge=1, le=8)
+
+
+class WebOpenRequest(BaseModel):
+    url: str = Field(min_length=8, max_length=2048)
+
+
+class KnowledgeImportURL(BaseModel):
+    url: str = Field(min_length=8, max_length=2048)
+    title: str = Field(default="", max_length=300)
 
 
 class Feedback(BaseModel):
@@ -262,8 +276,69 @@ async def knowledge_upload(
 
 @app.post("/v1/knowledge/search")
 async def knowledge_search(body: KnowledgeSearch, authorization: str | None = Header(default=None)):
-    auth(authorization)
-    return {"results": store.search_knowledge(body.query, body.limit)}
+    auth(authorization, allow_account_keys=True)
+    return {"query": body.query, "results": store.search_knowledge(body.query, body.limit)}
+
+
+@app.get("/v1/knowledge/stats")
+async def knowledge_stats(authorization: str | None = Header(default=None)):
+    auth(authorization, allow_account_keys=True)
+    return store.knowledge_stats()
+
+
+@app.post("/v1/web/search")
+async def web_search_endpoint(body: WebSearchRequest, authorization: str | None = Header(default=None)):
+    auth(authorization, allow_account_keys=True)
+    try:
+        result = await web_search.search_web(body.query, body.limit)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except httpx.HTTPError:
+        logger.exception("Web search provider failed")
+        raise HTTPException(status_code=502, detail="Web search provider is unavailable")
+    if result.get("error"):
+        raise HTTPException(status_code=503, detail=result["error"])
+    return result
+
+
+@app.post("/v1/web/open")
+async def web_open_endpoint(body: WebOpenRequest, authorization: str | None = Header(default=None)):
+    auth(authorization, allow_account_keys=True)
+    try:
+        result = await web_search.open_web_page(body.url)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except httpx.HTTPError:
+        logger.exception("Public web page fetch failed")
+        raise HTTPException(status_code=502, detail="The public web page could not be fetched")
+    if result.get("error"):
+        raise HTTPException(status_code=422, detail=result["error"])
+    return result
+
+
+@app.post("/v1/knowledge/import-url")
+async def knowledge_import_url(body: KnowledgeImportURL, authorization: str | None = Header(default=None)):
+    owner_auth(authorization)
+    try:
+        page = await web_search.open_web_page(body.url)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except httpx.HTTPError:
+        logger.exception("Knowledge URL import failed")
+        raise HTTPException(status_code=502, detail="The source page could not be fetched")
+    if page.get("error"):
+        raise HTTPException(status_code=422, detail=page["error"])
+    content = (page.get("content") or "").strip()
+    if len(content) < 80:
+        raise HTTPException(status_code=422, detail="The page contains too little readable text to index")
+    digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
+    title = body.title.strip() or page.get("title") or page["url"]
+    try:
+        document = store.add_knowledge_document(title, content, page["url"], content_hash=digest)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"ok": True, "document": document, "url": page["url"],
+            "extracted_characters": len(content), "truncated": page.get("truncated", False)}
 
 
 @app.delete("/v1/knowledge/documents/{doc_id}")
