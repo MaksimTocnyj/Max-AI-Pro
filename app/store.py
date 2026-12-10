@@ -137,7 +137,7 @@ def add_knowledge_document(title, text, source='', filename='', content_hash='')
 
 def search_knowledge(query, limit=5):
     """Rank knowledge chunks with FTS5 and return source-aware excerpts."""
-    terms = re.findall(r'[\\w-]{2,}', str(query).lower(), flags=re.UNICODE)[:16]
+    terms = re.findall(r'[\w-]{2,}', str(query).lower(), flags=re.UNICODE)[:16]
     if not terms:
         return []
     match = ' OR '.join('"' + term.replace('"', '""') + '"' for term in terms)
