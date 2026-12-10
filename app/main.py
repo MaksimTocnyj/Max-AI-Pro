@@ -6,7 +6,7 @@ import httpx
 from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
 
-from . import config, store, engine, mcp_client
+from . import config, store, engine, mcp_client, model_registry
 
 logger = logging.getLogger("max_ai.api")
 
@@ -17,13 +17,14 @@ async def lifespan(app):
     yield
 
 
-app = FastAPI(title="Max AI Platform API", version="1.2.0", lifespan=lifespan)
+app = FastAPI(title="Max AI Platform API", version="1.3.0", lifespan=lifespan)
 
 
 class Chat(BaseModel):
     client_id: str = Field(min_length=1, max_length=100)
     user_id: str = Field(min_length=1, max_length=150)
     message: str = Field(min_length=1, max_length=12000)
+    model: str | None = Field(default=None, max_length=100)
 
 
 def auth(value: str | None) -> None:
@@ -39,7 +40,7 @@ def auth(value: str | None) -> None:
 @app.get("/")
 async def root():
     return {"service": "Max AI", "api_version": app.version, "docs": "/docs",
-            "health": "/health", "mcp": "/v1/mcp/tools"}
+            "health": "/health", "models": "/v1/models", "mcp": "/v1/mcp/tools"}
 
 
 @app.get("/health")
@@ -56,7 +57,13 @@ async def readiness():
             response.raise_for_status()
     except httpx.HTTPError:
         raise HTTPException(status_code=503, detail="Inference service is not ready")
-    return {"ok": True, "model_service": "ready", "model": config.MODEL_NAME}
+    return {"ok": True, "model_service": "ready", "models": model_registry.available_models()}
+
+
+@app.get("/v1/models")
+async def models(authorization: str | None = Header(default=None)):
+    auth(authorization)
+    return {"object": "list", "data": model_registry.available_models()}
 
 
 @app.get("/v1/mcp/tools")
@@ -73,11 +80,14 @@ async def mcp_tools(authorization: str | None = Header(default=None)):
 async def chat(body: Chat, authorization: str | None = Header(default=None)):
     auth(authorization)
     try:
-        answer = await engine.reply(body.client_id, body.user_id, body.message)
+        profile = model_registry.get_model(body.model)
+        answer = await engine.reply(body.client_id, body.user_id, body.message, profile["id"])
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Unknown model. See GET /v1/models")
     except Exception:
         logger.exception("Inference request failed for client_id=%s", body.client_id)
         raise HTTPException(status_code=502, detail="The AI model could not process the request")
-    return {"id": "max-ai", "object": "chat.completion", "model": config.MODEL_NAME,
+    return {"id": "max-ai", "object": "chat.completion", "model": profile["id"],
             "choices": [{"index": 0, "message": {"role": "assistant", "content": answer},
                          "finish_reason": "stop"}]}
 
