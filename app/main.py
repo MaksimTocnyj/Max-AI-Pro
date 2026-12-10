@@ -130,7 +130,7 @@ class TelegramWebAppFeedback(TelegramWebAppRequest):
 class TelegramWebAppProposal(TelegramWebAppRequest):
     proposal_id: str = Field(min_length=1, max_length=100)
 
-def auth(value: str | None) -> None:
+def auth(value: str | None, allow_account_keys: bool = False) -> None:
     if not value or not value.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="Invalid API key")
     supplied = value[7:]
@@ -138,7 +138,7 @@ def auth(value: str | None) -> None:
     if any(hmac.compare_digest(supplied, key) for key in allowed_keys):
         return
     digest = hashlib.sha256(supplied.encode("utf-8")).hexdigest()
-    if store.is_account_api_key_valid(digest):
+    if allow_account_keys and store.is_account_api_key_valid(digest):
         return
     if not allowed_keys:
         raise HTTPException(status_code=503, detail="API authentication is not configured")
@@ -180,7 +180,7 @@ async def readiness():
 
 @app.get("/v1/models")
 async def models(authorization: str | None = Header(default=None)):
-    auth(authorization)
+    auth(authorization, allow_account_keys=True)
     return {"object": "list", "data": model_registry.available_models()}
 
 
@@ -698,7 +698,7 @@ async def learning_prompt_reset(authorization: str | None = Header(default=None)
 
 @app.post("/v1/chat/completions")
 async def chat(body: Chat, authorization: str | None = Header(default=None)):
-    auth(authorization)
+    auth(authorization, allow_account_keys=True)
     try:
         profile = model_registry.get_model(body.model)
         answer = await engine.reply(body.client_id, body.user_id, body.message, profile["id"])
@@ -715,7 +715,7 @@ async def chat(body: Chat, authorization: str | None = Header(default=None)):
 @app.post("/v1/openai/chat/completions")
 async def openai_compatible_chat(body: OpenAIChat, authorization: str | None = Header(default=None)):
     """OpenAI Chat Completions-compatible adapter for trusted first-party integrations."""
-    auth(authorization)
+    auth(authorization, allow_account_keys=True)
     try:
         profile = model_registry.get_model(body.model)
     except KeyError:
