@@ -49,7 +49,9 @@ async def _rpc(client, server, method, params=None, session=None, request_id=1):
     headers = {"Accept": "application/json, text/event-stream", **server.get("headers", {})}
     if session:
         headers["MCP-Session-Id"] = session
-    payload = {"jsonrpc": "2.0", "id": request_id, "method": method}
+    payload = {"jsonrpc": "2.0", "method": method}
+    if request_id is not None:
+        payload["id"] = request_id
     if params is not None:
         payload["params"] = params
     response = await client.post(server["url"], headers=headers, json=payload)
@@ -75,7 +77,7 @@ async def _session(server):
         }, request_id=1)
         if "error" in init:
             raise RuntimeError(init["error"].get("message", "MCP initialization failed"))
-        await _rpc(client, server, "notifications/initialized", session=session, request_id=2)
+        await _rpc(client, server, "notifications/initialized", session=session, request_id=None)
         return client, session
     except Exception:
         await client.aclose()
