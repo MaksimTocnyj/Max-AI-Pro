@@ -98,6 +98,7 @@ def login(email: str, password: str) -> dict:
                 c.execute("INSERT INTO auth_attempts(email,attempts,window_started) VALUES(?,?,?) "
                           "ON CONFLICT(email) DO UPDATE SET attempts=1,window_started=excluded.window_started",
                           (email, 1, now))
+            c.commit()
             raise HTTPException(status_code=401, detail="Incorrect email or password")
         c.execute("DELETE FROM auth_attempts WHERE email=?", (email,))
     return {"access_token": _issue_token(row["id"], row["email"]), "token_type": "bearer",
