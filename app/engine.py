@@ -22,6 +22,15 @@ def _builtin_tools():
             "parameters": {"type": "object", "properties": {
                 "url": {"type": "string", "description": "Exact URL from a search result"}
             }, "required": ["url"]}
+        }},
+        {"type": "function", "function": {
+            "name": "max_research_web",
+            "description": "Perform deeper research: search the public internet, open up to three top results, and return source-linked extracts for comparison. Use for requests to investigate a topic thoroughly or compare multiple sources.",
+            "parameters": {"type": "object", "properties": {
+                "query": {"type": "string", "description": "Research question or focused search query"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 8, "default": 6},
+                "pages": {"type": "integer", "minimum": 1, "maximum": 3, "default": 2}
+            }, "required": ["query"]}
         }}
     ]
 
@@ -31,6 +40,8 @@ async def _run_builtin(name, args):
         return await web_search.search_web(args.get("query", ""), args.get("limit", 5))
     if name == "max_open_web_page":
         return await web_search.open_web_page(args.get("url", ""))
+    if name == "max_research_web":
+        return await web_search.research_web(args.get("query", ""), args.get("limit", 6), args.get("pages", 2))
     return {"error": "Unknown built-in tool"}
 
 
