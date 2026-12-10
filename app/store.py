@@ -211,7 +211,7 @@ def add_account_knowledge_document(account_id, title, text, source='', filename=
 
 
 def search_account_knowledge(account_id, query, limit=4):
-    terms = re.findall(r'[\\w-]{2,}', str(query).lower(), flags=re.UNICODE)[:16]
+    terms = re.findall(r'[\w-]{2,}', str(query).lower(), flags=re.UNICODE)[:16]
     if not terms:
         return []
     match = ' OR '.join('"' + term.replace('"', '""') + '"' for term in terms)
