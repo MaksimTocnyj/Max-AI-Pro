@@ -23,6 +23,15 @@ def init_db():
             chunk_text, doc_id UNINDEXED, title UNINDEXED, source UNINDEXED,
             tokenize='unicode61'
         )''')
+        c.execute('''CREATE TABLE IF NOT EXISTS feedback (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, client TEXT NOT NULL, user TEXT NOT NULL,
+            rating INTEGER NOT NULL, comment TEXT DEFAULT '', created_at TEXT DEFAULT CURRENT_TIMESTAMP
+        )''')
+        c.execute('''CREATE TABLE IF NOT EXISTS improvement_proposals (
+            id TEXT PRIMARY KEY, proposal TEXT NOT NULL, rationale TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'pending', created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            approved_at TEXT DEFAULT NULL
+        )''')
 
 
 def history(client, user):
@@ -94,3 +103,46 @@ def delete_knowledge_document(doc_id):
         c.execute('DELETE FROM knowledge_fts WHERE doc_id=?',(doc_id,))
         cur = c.execute('DELETE FROM knowledge_documents WHERE id=?',(doc_id,))
         return cur.rowcount > 0
+
+
+
+def save_feedback(client, user, rating, comment=''):
+    with connect() as c:
+        cur = c.execute('INSERT INTO feedback(client,user,rating,comment) VALUES(?,?,?,?)',
+                        (client[:100], user[:150], int(rating), comment[:2000]))
+        return cur.lastrowid
+
+
+def recent_feedback(limit=100):
+    with connect() as c:
+        rows = c.execute('SELECT client,user,rating,comment,created_at FROM feedback ORDER BY id DESC LIMIT ?',
+                         (max(1, min(int(limit), 500)),)).fetchall()
+    return [dict(r) for r in rows]
+
+
+def create_improvement_proposal(proposal, rationale):
+    proposal_id = str(uuid.uuid4())
+    with connect() as c:
+        c.execute('INSERT INTO improvement_proposals(id,proposal,rationale,status) VALUES(?,?,?,?)',
+                  (proposal_id, proposal[:6000], rationale[:3000], 'pending'))
+    return proposal_id
+
+
+def list_improvement_proposals(limit=50):
+    with connect() as c:
+        rows = c.execute('SELECT id,proposal,rationale,status,created_at,approved_at FROM improvement_proposals ORDER BY created_at DESC LIMIT ?',
+                         (max(1, min(int(limit), 100)),)).fetchall()
+    return [dict(r) for r in rows]
+
+
+def approve_improvement_proposal(proposal_id):
+    with connect() as c:
+        row = c.execute('SELECT proposal,status FROM improvement_proposals WHERE id=?', (proposal_id,)).fetchone()
+        if not row or row['status'] != 'pending':
+            return None
+        c.execute('UPDATE improvement_proposals SET status=?,approved_at=CURRENT_TIMESTAMP WHERE id=?',
+                  ('approved', proposal_id))
+        c.execute('INSERT INTO user_settings(client,user,key,value) VALUES(?,?,?,?) '
+                  'ON CONFLICT(client,user,key) DO UPDATE SET value=excluded.value',
+                  ('global', 'system', 'system_prompt_override', row['proposal']))
+        return row['proposal']
