@@ -44,11 +44,11 @@ def verify_token(token: str) -> dict:
         if int(data["exp"]) < int(time.time()):
             raise ValueError("expired")
         with store.connect() as c:
-            row = c.execute("SELECT email,email_verified,token_version FROM accounts WHERE id=?", (str(data["sub"]),)).fetchone()
+            row = c.execute("SELECT email,email_verified,token_version,display_name FROM accounts WHERE id=?", (str(data["sub"]),)).fetchone()
         if (not row or row["email"].lower() != str(data["email"]).lower()
                 or int(data.get("ver", -1)) != int(row["token_version"])):
             raise ValueError("account not found or inactive")
-        return {"id": str(data["sub"]), "email": row["email"], "email_verified": bool(row["email_verified"])}
+        return {"id": str(data["sub"]), "email": row["email"], "email_verified": bool(row["email_verified"]), "display_name": row["display_name"]}
     except Exception:
         raise HTTPException(status_code=401, detail="Invalid, expired, or unverified account session")
 
@@ -168,3 +168,51 @@ def change_password(account_id: str, current_password: str, new_password: str) -
         )
         # One-time verification links must not survive a credential change.
         c.execute("DELETE FROM email_verification_tokens WHERE account_id=?", (account_id,))
+
+
+
+def update_profile(account_id: str, display_name: str) -> dict:
+    name = " ".join(display_name.split())
+    if len(name) > 60:
+        raise HTTPException(status_code=422, detail="Имя должно быть не длиннее 60 символов")
+    with store.connect() as c:
+        c.execute("UPDATE accounts SET display_name=? WHERE id=?", (name, account_id))
+        row = c.execute("SELECT id,email,email_verified,display_name FROM accounts WHERE id=?", (account_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Аккаунт не найден")
+    return {"id": row["id"], "email": row["email"], "email_verified": bool(row["email_verified"]),
+            "display_name": row["display_name"]}
+
+
+def create_password_reset(email: str):
+    email = email.strip().lower()
+    raw = secrets.token_urlsafe(32)
+    digest = hashlib.sha256(raw.encode()).hexdigest()
+    with store.connect() as c:
+        row = c.execute("SELECT id,email_verified FROM accounts WHERE email=?", (email,)).fetchone()
+        if not row:
+            return None
+        c.execute("DELETE FROM password_reset_tokens WHERE account_id=?", (row["id"],))
+        c.execute("INSERT INTO password_reset_tokens(token_hash,account_id,expires_at) VALUES(?,?,?)",
+                  (digest, row["id"], int(time.time()) + 3600))
+    return raw
+
+
+def reset_password(raw_token: str, new_password: str) -> dict:
+    if len(new_password) < 10 or len(new_password) > 128:
+        raise HTTPException(status_code=422, detail="Пароль должен содержать от 10 до 128 символов")
+    digest = hashlib.sha256(raw_token.encode()).hexdigest()
+    now = int(time.time())
+    with store.connect() as c:
+        row = c.execute("SELECT account_id FROM password_reset_tokens WHERE token_hash=? AND used_at IS NULL AND expires_at>=?",
+                        (digest, now)).fetchone()
+        if not row:
+            raise HTTPException(status_code=400, detail="Ссылка сброса пароля недействительна или устарела")
+        salt = secrets.token_bytes(16)
+        c.execute("UPDATE accounts SET password_hash=?,password_salt=?,token_version=token_version+1 WHERE id=?",
+                  (_password_hash(new_password, salt), _b64(salt), row["account_id"]))
+        c.execute("UPDATE password_reset_tokens SET used_at=? WHERE token_hash=?", (now, digest))
+        c.execute("DELETE FROM password_reset_tokens WHERE account_id=? AND token_hash<>?", (row["account_id"], digest))
+        c.execute("DELETE FROM email_verification_tokens WHERE account_id=?", (row["account_id"],))
+        account = c.execute("SELECT id,email FROM accounts WHERE id=?", (row["account_id"],)).fetchone()
+    return {"id": account["id"], "email": account["email"]}
