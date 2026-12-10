@@ -14,7 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-from . import config, store, engine, mcp_client, model_registry, knowledge, knowledge_seed, learning
+from . import config, store, engine, mcp_client, model_registry, knowledge, knowledge_seed, learning, accounts
 
 logger = logging.getLogger("max_ai.api")
 
@@ -65,6 +65,25 @@ class Feedback(BaseModel):
     rating: int = Field(ge=1, le=5)
     comment: str = Field(default="", max_length=2000)
 
+
+
+class AuthRegister(BaseModel):
+    email: str = Field(min_length=3, max_length=254)
+    password: str = Field(min_length=10, max_length=128)
+
+
+class AuthLogin(BaseModel):
+    email: str = Field(min_length=3, max_length=254)
+    password: str = Field(min_length=1, max_length=128)
+
+
+class AppChat(BaseModel):
+    message: str = Field(min_length=1, max_length=12000)
+
+
+class AppFeedback(BaseModel):
+    rating: int = Field(ge=1, le=5)
+    comment: str = Field(default="", max_length=2000)
 
 class TelegramWebAppRequest(BaseModel):
     init_data: str = Field(min_length=1, max_length=10000)
@@ -266,6 +285,56 @@ async def vk_chat(body: VKChat):
 
 
 
+
+@app.post("/v1/auth/register")
+async def account_register(body: AuthRegister):
+    return accounts.register(body.email, body.password)
+
+
+@app.post("/v1/auth/login")
+async def account_login(body: AuthLogin):
+    return accounts.login(body.email, body.password)
+
+
+@app.get("/v1/auth/me")
+async def account_me(authorization: str | None = Header(default=None)):
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Account session required")
+    user = accounts.verify_token(authorization[7:])
+    return {"user": {**user, "email_verified": False}}
+
+
+@app.post("/v1/app/chat")
+async def account_chat(body: AppChat, authorization: str | None = Header(default=None)):
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Account session required")
+    user = accounts.verify_token(authorization[7:])
+    try:
+        answer = await engine.reply("max-app", user["id"], body.message)
+        return {"answer": answer, "user": user}
+    except Exception:
+        logger.exception("Account chat failed for account_id=%s", user["id"])
+        raise HTTPException(status_code=502, detail="Max AI model could not process the request")
+
+
+@app.post("/v1/app/feedback")
+async def account_feedback(body: AppFeedback, authorization: str | None = Header(default=None)):
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Account session required")
+    user = accounts.verify_token(authorization[7:])
+    feedback_id = store.save_feedback("max-app", user["id"], body.rating, body.comment)
+    return {"ok": True, "feedback_id": feedback_id}
+
+
+@app.post("/v1/app/reset")
+async def account_reset(authorization: str | None = Header(default=None)):
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Account session required")
+    user = accounts.verify_token(authorization[7:])
+    store.clear("max-app", user["id"])
+    return {"ok": True}
+
+
 @app.post('/v1/telegram/webapp/owner')
 async def telegram_webapp_owner(body: TelegramWebAppRequest):
     identity = verify_telegram_webapp(body.init_data)
@@ -428,3 +497,5 @@ async def reset(client_id: str, user_id: str, authorization: str | None = Header
 
 
 app.mount('/telegram-app', StaticFiles(directory='app/static/telegram', html=True), name='telegram-app')
+app.mount('/vk-app', StaticFiles(directory='app/static/web', html=True), name='vk-app')
+app.mount('/app', StaticFiles(directory='app/static/web', html=True), name='web-app')
