@@ -30,6 +30,7 @@ def init_db():
         )''')
         c.execute('CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY, client TEXT, user TEXT, role TEXT, content TEXT)')
         c.execute('CREATE INDEX IF NOT EXISTS msg_idx ON messages(client,user,id)')
+        c.execute('''CREATE TABLE IF NOT EXISTS app_chat_titles (account_id TEXT NOT NULL, chat_id TEXT NOT NULL, title TEXT NOT NULL, updated_at TEXT DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(account_id,chat_id))''')
         c.execute('''CREATE TABLE IF NOT EXISTS app_files (
             id TEXT PRIMARY KEY, account_id TEXT NOT NULL, filename TEXT NOT NULL,
             mime_type TEXT DEFAULT '', extracted_text TEXT NOT NULL,
@@ -268,3 +269,15 @@ def revoke_shared_item(slug, account_id):
         cur = c.execute("UPDATE shared_items SET revoked_at=CURRENT_TIMESTAMP WHERE slug=? AND account_id=? AND revoked_at IS NULL",
                         (slug, account_id))
         return cur.rowcount > 0
+
+
+def set_app_chat_title(account_id, chat_id, title):
+    with connect() as c:
+        c.execute("""INSERT INTO app_chat_titles(account_id,chat_id,title) VALUES(?,?,?) ON CONFLICT(account_id,chat_id) DO UPDATE SET title=excluded.title, updated_at=CURRENT_TIMESTAMP""", (account_id, chat_id, title[:100]))
+    return title[:100]
+
+
+def get_app_chat_title(account_id, chat_id, default="Новый чат"):
+    with connect() as c:
+        row = c.execute("SELECT title FROM app_chat_titles WHERE account_id=? AND chat_id=?", (account_id, chat_id)).fetchone()
+    return row["title"] if row else default
