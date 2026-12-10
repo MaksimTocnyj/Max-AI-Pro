@@ -48,6 +48,12 @@ def init_db():
             mime_type TEXT DEFAULT '', extracted_text TEXT NOT NULL,
             created_at TEXT DEFAULT CURRENT_TIMESTAMP
         )''')
+        c.execute('''CREATE TABLE IF NOT EXISTS app_projects (
+            id TEXT PRIMARY KEY, account_id TEXT NOT NULL, name TEXT NOT NULL,
+            description TEXT NOT NULL DEFAULT '', created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+        )''')
+        c.execute('CREATE INDEX IF NOT EXISTS app_projects_owner_idx ON app_projects(account_id,updated_at)')
         c.execute('CREATE INDEX IF NOT EXISTS app_files_owner_idx ON app_files(account_id,created_at)')
         c.execute('''CREATE TABLE IF NOT EXISTS shared_items (
             slug TEXT PRIMARY KEY, account_id TEXT NOT NULL, title TEXT NOT NULL,
@@ -405,3 +411,38 @@ def is_account_api_key_valid(key_hash):
     with connect() as c:
         row = c.execute("SELECT 1 FROM app_api_keys WHERE key_hash=? AND revoked_at IS NULL", (key_hash,)).fetchone()
     return bool(row)
+
+
+
+def list_account_projects(account_id: str):
+    with connect() as c:
+        rows = c.execute("SELECT id,name,description,created_at,updated_at FROM app_projects WHERE account_id=? ORDER BY updated_at DESC",
+                         (account_id,)).fetchall()
+    return [dict(row) for row in rows]
+
+
+def create_account_project(account_id: str, name: str, description: str = ""):
+    project_id = str(uuid.uuid4())
+    with connect() as c:
+        c.execute("INSERT INTO app_projects(id,account_id,name,description) VALUES(?,?,?,?)",
+                  (project_id, account_id, name, description))
+        row = c.execute("SELECT id,name,description,created_at,updated_at FROM app_projects WHERE id=? AND account_id=?",
+                        (project_id, account_id)).fetchone()
+    return dict(row)
+
+
+def update_account_project(account_id: str, project_id: str, name: str, description: str = ""):
+    with connect() as c:
+        cur = c.execute("UPDATE app_projects SET name=?,description=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND account_id=?",
+                        (name, description, project_id, account_id))
+        if not cur.rowcount:
+            return None
+        row = c.execute("SELECT id,name,description,created_at,updated_at FROM app_projects WHERE id=? AND account_id=?",
+                        (project_id, account_id)).fetchone()
+    return dict(row)
+
+
+def delete_account_project(account_id: str, project_id: str) -> bool:
+    with connect() as c:
+        cur = c.execute("DELETE FROM app_projects WHERE id=? AND account_id=?", (project_id, account_id))
+    return bool(cur.rowcount)
