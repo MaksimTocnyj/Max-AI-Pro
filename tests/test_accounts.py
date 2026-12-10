@@ -12,12 +12,11 @@ def isolated_db(tmp_path, monkeypatch):
     store.init_db()
 
 
-def test_registration_requires_email_verification_then_login_works():
+def test_registration_allows_login_before_optional_email_verification():
     created = accounts.register("Test@Example.com", "correct-horse-battery")
     assert created["user"]["email"] == "test@example.com"
-    with pytest.raises(HTTPException) as error:
-        accounts.login("test@example.com", "correct-horse-battery")
-    assert error.value.status_code == 403
+    logged_in_before_verification = accounts.login("test@example.com", "correct-horse-battery")
+    assert accounts.verify_token(logged_in_before_verification["access_token"])["email_verified"] is False
 
     verified = accounts.verify_email(created["verification_token"])
     identity = accounts.verify_token(verified["access_token"])
