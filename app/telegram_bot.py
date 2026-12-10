@@ -1,6 +1,6 @@
 import logging
 import httpx
-from telegram import Update, InputFile
+from telegram import Update, InputFile, KeyboardButton, ReplyKeyboardMarkup, WebAppInfo, MenuButtonWebApp, InlineKeyboardMarkup, InlineKeyboardButton
 from telegram.ext import Application,CommandHandler,MessageHandler,ContextTypes,filters
 from . import config, store, media
 
@@ -14,9 +14,45 @@ def is_owner(update: Update) -> bool:
 
 def uid(update): return str(update.effective_user.id)
 
+
+def main_keyboard():
+    rows = []
+    if config.TELEGRAM_WEBAPP_URL:
+        rows.append([KeyboardButton("🚀 Открыть Max AI", web_app=WebAppInfo(url=config.TELEGRAM_WEBAPP_URL))])
+    rows.extend([[KeyboardButton("🧹 Сбросить диалог"), KeyboardButton("🧠 Кабинет владельца")],
+                 [KeyboardButton("❔ Помощь"), KeyboardButton("🎨 Создать изображение")]])
+    return ReplyKeyboardMarkup(rows, resize_keyboard=True, is_persistent=True)
+
+
+async def post_init(application):
+    if config.TELEGRAM_WEBAPP_URL:
+        try:
+            await application.bot.set_chat_menu_button(
+                menu_button=MenuButtonWebApp(text="Max AI", web_app=WebAppInfo(url=config.TELEGRAM_WEBAPP_URL))
+            )
+        except Exception:
+            logging.exception("Could not configure Telegram Web App menu button")
+
+
+async def keyboard_reset(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await reset(update, context)
+
+
+async def keyboard_admin(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await admin(update, context)
+
+
+async def keyboard_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await help_command(update, context)
+
+
+async def keyboard_image(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text("Отправь команду /image и описание изображения.")
+
+
 async def start(update:Update,context:ContextTypes.DEFAULT_TYPE):
     if update.message:
-        await update.message.reply_text('Привет! Я Max AI — самостоятельный ИИ-помощник. Можешь задать вопрос обычным сообщением, продолжить диалог, отправить голос или фото. Команды: /help, /reset, /voice_consent, /voice_off, /adult, /adult_off, /image ТЕКСТ, /say ТЕКСТ')
+        await update.message.reply_text('Привет! Я Max AI — самостоятельный ИИ-помощник. Открой веб-приложение кнопкой ниже или пиши прямо в чат. Также можно отправить голос или фото.', reply_markup=main_keyboard())
 
 async def help_command(update:Update,context:ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text('Я отвечаю на вопросы, учитываю контекст диалога и ищу сведения в подключённой базе знаний.\n\n/reset — очистить историю.\n/voice_consent — подтвердить право на использование образца своего голоса.\n/voice_off — выключить голосовой профиль.\n/adult — правила взрослого режима.\n/adult_accept — включить взрослый тон после подтверждения совершеннолетия.\n/adult_off — выключить.\n/image описание — создать изображение (если подключён медиа-движок).\n/say текст — озвучить текст сохранённым голосом.')
@@ -146,9 +182,13 @@ async def admin(update:Update,context:ContextTypes.DEFAULT_TYPE):
 def main():
     store.init_db()
     if not config.TELEGRAM_BOT_TOKEN: raise SystemExit('Set TELEGRAM_BOT_TOKEN in Railway Variables')
-    app=Application.builder().token(config.TELEGRAM_BOT_TOKEN).build()
+    app=Application.builder().token(config.TELEGRAM_BOT_TOKEN).post_init(post_init).build()
     for name,handler in [('start',start),('help',help_command),('reset',reset),('admin',admin),('voice_consent',voice_consent),('voice_off',voice_off),('adult',adult),('adult_accept',adult_accept),('adult_off',adult_off),('image',image_command),('say',say)]:
         app.add_handler(CommandHandler(name,handler))
+    app.add_handler(MessageHandler(filters.Regex("^🧹 Сбросить диалог$"),keyboard_reset))
+    app.add_handler(MessageHandler(filters.Regex("^🧠 Кабинет владельца$"),keyboard_admin))
+    app.add_handler(MessageHandler(filters.Regex("^❔ Помощь$"),keyboard_help))
+    app.add_handler(MessageHandler(filters.Regex("^🎨 Создать изображение$"),keyboard_image))
     app.add_handler(MessageHandler(filters.VOICE | filters.AUDIO,audio_message))
     app.add_handler(MessageHandler(filters.PHOTO,photo_message))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND,message))
