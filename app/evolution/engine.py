@@ -21,6 +21,7 @@ class EvolutionEngine:
         people=[Organism(Genome.founder(self.rng),str(uuid.uuid4())) for _ in range(self.POPULATION)]; self._save(people); return {"created":len(people),"population":len(people),"generation":0}
     def _save(self,people):
         with self.connect() as c:
+            c.execute("DELETE FROM evolution_organisms")
             for o in people: c.execute("INSERT OR REPLACE INTO evolution_organisms(id,genome_json,generation,fitness,energy,metrics_json) VALUES(?,?,?,?,?,?)",(o.id,json.dumps(o.genome.to_dict()),o.genome.generation,o.fitness,o.energy,json.dumps(o.metrics)))
     def _tournament(self,people): return max(self.rng.sample(people,min(3,len(people))),key=lambda x:x.fitness)
     def step(self,epochs=12):
@@ -35,7 +36,7 @@ class EvolutionEngine:
             clone=Organism(Genome.from_dict(p.genome.to_dict()),str(uuid.uuid4())); clone.energy=p.energy; next_gen.append(clone)
         while len(next_gen)<self.POPULATION:
             a=self._tournament(people); b=self._tournament(people); g=Genome.crossover(a.genome,b.genome,self.rng) if self.rng.random()<.45 else Genome.from_dict(a.genome.to_dict()); next_gen.append(Organism(g.mutated(self.rng),str(uuid.uuid4())))
-        self._save(people+next_gen); generation=max(p.genome.generation for p in people)+1
+        self._save(next_gen); generation=max(p.genome.generation for p in people)+1
         pairs=[abs(a.genome.hidden_units-b.genome.hidden_units)+(a.genome.activation!=b.genome.activation) for i,a in enumerate(people) for b in people[i+1:]]; diversity=sum(pairs)/max(1,len(pairs))
         with self.connect() as c: c.execute("INSERT INTO evolution_runs(generation,population_size,best_fitness,mean_fitness,diversity) VALUES(?,?,?,?,?)",(generation,len(people),people[0].fitness,sum(p.fitness for p in people)/len(people),diversity))
         return {"generation":generation,"population":len(next_gen),"best":people[0].to_dict(),"mean_fitness":sum(p.fitness for p in people)/len(people),"diversity":diversity,"note":"Experimental scalar-task evolution; this does not train Max AI language-model weights."}
