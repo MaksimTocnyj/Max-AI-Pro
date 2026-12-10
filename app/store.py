@@ -42,12 +42,20 @@ def init_db():
         c.execute('CREATE INDEX IF NOT EXISTS msg_idx ON messages(client,user,id)')
         c.execute('''CREATE TABLE IF NOT EXISTS app_api_keys (id TEXT PRIMARY KEY, account_id TEXT NOT NULL, name TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, prefix TEXT NOT NULL, created_at TEXT DEFAULT CURRENT_TIMESTAMP, revoked_at TEXT DEFAULT NULL)''')
         c.execute('CREATE INDEX IF NOT EXISTS app_api_keys_owner_idx ON app_api_keys(account_id,created_at)')
-        c.execute('''CREATE TABLE IF NOT EXISTS app_chat_titles (account_id TEXT NOT NULL, chat_id TEXT NOT NULL, title TEXT NOT NULL, updated_at TEXT DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(account_id,chat_id))''')
+        c.execute('''CREATE TABLE IF NOT EXISTS app_chat_titles (account_id TEXT NOT NULL, chat_id TEXT NOT NULL, title TEXT NOT NULL, project_id TEXT DEFAULT NULL, updated_at TEXT DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(account_id,chat_id))''')
+        chat_title_cols = {r["name"] for r in c.execute("PRAGMA table_info(app_chat_titles)").fetchall()}
+        if "project_id" not in chat_title_cols:
+            c.execute("ALTER TABLE app_chat_titles ADD COLUMN project_id TEXT DEFAULT NULL")
         c.execute('''CREATE TABLE IF NOT EXISTS app_files (
             id TEXT PRIMARY KEY, account_id TEXT NOT NULL, filename TEXT NOT NULL,
             mime_type TEXT DEFAULT '', extracted_text TEXT NOT NULL,
-            created_at TEXT DEFAULT CURRENT_TIMESTAMP
+            project_id TEXT DEFAULT NULL, created_at TEXT DEFAULT CURRENT_TIMESTAMP
         )''')
+        file_cols = {r["name"] for r in c.execute("PRAGMA table_info(app_files)").fetchall()}
+        if "project_id" not in file_cols:
+            c.execute("ALTER TABLE app_files ADD COLUMN project_id TEXT DEFAULT NULL")
+        c.execute("CREATE INDEX IF NOT EXISTS app_files_project_idx ON app_files(account_id,project_id)")
+        c.execute("CREATE INDEX IF NOT EXISTS app_chat_project_idx ON app_chat_titles(account_id,project_id)")
         c.execute('''CREATE TABLE IF NOT EXISTS app_projects (
             id TEXT PRIMARY KEY, account_id TEXT NOT NULL, name TEXT NOT NULL,
             description TEXT NOT NULL DEFAULT '', created_at TEXT DEFAULT CURRENT_TIMESTAMP,
@@ -113,12 +121,16 @@ def list_app_chats(account_id, limit=50):
         result = []
         for row in rows:
             client = row["client"]
+            chat_id = client.removeprefix("max-app-")
             first = c.execute("SELECT content FROM messages WHERE client=? AND user=? AND role='user' ORDER BY id LIMIT 1",
                               (client, account_id)).fetchone()
             last = c.execute("SELECT content FROM messages WHERE id=?", (row["last_id"],)).fetchone()
-            result.append({"id": client.removeprefix("max-app-"),
+            title_row = c.execute("SELECT project_id FROM app_chat_titles WHERE account_id=? AND chat_id=?",
+                                  (account_id, chat_id)).fetchone()
+            result.append({"id": chat_id,
                            "title": ((first["content"] if first else "Новый чат") or "Новый чат")[:60],
                            "preview": ((last["content"] if last else "") or "")[:120],
+                           "project_id": title_row["project_id"] if title_row else None,
                            "updated_id": row["last_id"]})
         return result
 
@@ -444,14 +456,51 @@ def update_account_project(account_id: str, project_id: str, name: str, descript
 
 def delete_account_project(account_id: str, project_id: str) -> bool:
     with connect() as c:
+        c.execute("UPDATE app_chat_titles SET project_id=NULL WHERE account_id=? AND project_id=?", (account_id, project_id))
+        c.execute("UPDATE app_files SET project_id=NULL WHERE account_id=? AND project_id=?", (account_id, project_id))
         cur = c.execute("DELETE FROM app_projects WHERE id=? AND account_id=?", (project_id, account_id))
     return bool(cur.rowcount)
 
 
+def set_app_chat_project(account_id: str, chat_id: str, project_id: str | None):
+    with connect() as c:
+        exists = c.execute("SELECT 1 FROM messages WHERE client=? AND user=? LIMIT 1",
+                           ("max-app-" + chat_id, account_id)).fetchone()
+        if not exists:
+            return None
+        if project_id is not None:
+            project = c.execute("SELECT 1 FROM app_projects WHERE id=? AND account_id=?",
+                                (project_id, account_id)).fetchone()
+            if not project:
+                return None
+        c.execute("""INSERT INTO app_chat_titles(account_id,chat_id,title,project_id)
+                     VALUES(?,?,?,?) ON CONFLICT(account_id,chat_id) DO UPDATE SET
+                     project_id=excluded.project_id,updated_at=CURRENT_TIMESTAMP""",
+                  (account_id, chat_id, "Новый чат", project_id))
+        row = c.execute("SELECT project_id FROM app_chat_titles WHERE account_id=? AND chat_id=?",
+                        (account_id, chat_id)).fetchone()
+    return row["project_id"]
+
+
+def set_app_file_project(account_id: str, file_id: str, project_id: str | None):
+    with connect() as c:
+        if project_id is not None:
+            project = c.execute("SELECT 1 FROM app_projects WHERE id=? AND account_id=?",
+                                (project_id, account_id)).fetchone()
+            if not project:
+                return None
+        cur = c.execute("UPDATE app_files SET project_id=? WHERE id=? AND account_id=?",
+                        (project_id, file_id, account_id))
+        if not cur.rowcount:
+            return None
+        row = c.execute("SELECT project_id FROM app_files WHERE id=? AND account_id=?",
+                        (file_id, account_id)).fetchone()
+    return row["project_id"]
+
 
 def list_app_files(account_id: str):
     with connect() as c:
-        rows = c.execute("SELECT id,filename,mime_type,LENGTH(extracted_text) AS characters,created_at FROM app_files WHERE account_id=? ORDER BY created_at DESC",
+        rows = c.execute("SELECT id,filename,mime_type,LENGTH(extracted_text) AS characters,project_id,created_at FROM app_files WHERE account_id=? ORDER BY created_at DESC",
                          (account_id,)).fetchall()
     return [dict(row) for row in rows]
 
