@@ -110,6 +110,10 @@ class EmailResend(BaseModel):
     email: str = Field(min_length=3, max_length=254)
 
 
+class SupportMessage(BaseModel):
+    message: str = Field(min_length=5, max_length=2000)
+
+
 class AppFeedback(BaseModel):
     rating: int = Field(ge=1, le=5)
     comment: str = Field(default="", max_length=2000)
@@ -527,6 +531,30 @@ async def account_revoke_share(slug: str, authorization: str | None = Header(def
     if not store.revoke_shared_item(slug, user["id"]):
         raise HTTPException(status_code=404, detail="Ссылка не найдена")
     return {"ok": True}
+
+
+@app.post("/v1/app/support")
+async def account_support(body: SupportMessage, authorization: str | None = Header(default=None)):
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Account session required")
+    user = accounts.verify_token(authorization[7:])
+    if not config.TELEGRAM_BOT_TOKEN or not config.OWNER_TELEGRAM_ID:
+        raise HTTPException(status_code=503, detail="Канал связи с владельцем ещё не подключён.")
+    text = "Новое обращение в Max AI\\nEmail: " + user["email"] + "\\nАккаунт: " + user["id"] + "\\n\\n" + body.message.strip()
+    try:
+        async with httpx.AsyncClient(timeout=15) as client:
+            response = await client.post(
+                f"https://api.telegram.org/bot{config.TELEGRAM_BOT_TOKEN}/sendMessage",
+                json={"chat_id": config.OWNER_TELEGRAM_ID, "text": text}
+            )
+            response.raise_for_status()
+            payload = response.json()
+            if not payload.get("ok"):
+                raise RuntimeError("Telegram rejected the message")
+    except Exception:
+        logger.exception("Owner support message delivery failed")
+        raise HTTPException(status_code=502, detail="Не удалось доставить сообщение владельцу. Попробуйте позже.")
+    return {"ok": True, "message": "Сообщение отправлено владельцу Max AI в Telegram."}
 
 
 @app.post("/v1/app/feedback")
