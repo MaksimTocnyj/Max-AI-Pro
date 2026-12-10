@@ -1,0 +1,32 @@
+name: Build iOS Simulator App
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "mobile-app/**"
+      - ".github/workflows/ios-app.yml"
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Install Capacitor
+        working-directory: mobile-app
+        run: npm install
+      - name: Create iOS project
+        working-directory: mobile-app
+        run: npx cap add ios
+      - name: Sync iOS project
+        working-directory: mobile-app
+        run: npx cap sync ios
+      - name: Build simulator app
+        working-directory: mobile-app
+        run: xcodebuild -project ios/App/App.xcodeproj -scheme App -sdk iphonesimulator -configuration Debug CODE_SIGNING_ALLOWED=NO build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: max-ai-ios-simulator-app
+          path: mobile-app/ios/App/Build/Products/Debug-iphonesimulator/App.app
+          retention-days: 30
