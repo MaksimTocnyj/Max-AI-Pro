@@ -137,6 +137,7 @@ async def admin(update:Update,context:ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text('Панель владельца Max AI\\nСтатус: бот запущен.\\nКоманды: /start, /reset, /admin')
 
 def main():
+    store.init_db()
     if not config.TELEGRAM_BOT_TOKEN: raise SystemExit('Set TELEGRAM_BOT_TOKEN in Railway Variables')
     app=Application.builder().token(config.TELEGRAM_BOT_TOKEN).build()
     for name,handler in [('start',start),('reset',reset),('admin',admin),('voice_consent',voice_consent),('voice_off',voice_off),('adult',adult),('adult_accept',adult_accept),('adult_off',adult_off),('image',image_command),('say',say)]:
