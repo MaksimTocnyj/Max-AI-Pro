@@ -82,3 +82,17 @@ def test_change_password_rejects_short_new_password():
     with pytest.raises(HTTPException) as error:
         accounts.change_password(created["user"]["id"], "old-correct-password", "short")
     assert error.value.status_code == 422
+
+
+
+def test_password_change_invalidates_existing_sessions():
+    created = accounts.register("sessions@example.com", "old-correct-password")
+    session = accounts.issue_session(created["user"]["id"], created["user"]["email"])
+    assert accounts.verify_token(session["access_token"])["email"] == "sessions@example.com"
+
+    accounts.change_password(created["user"]["id"], "old-correct-password", "new-correct-password")
+    with pytest.raises(HTTPException) as error:
+        accounts.verify_token(session["access_token"])
+    assert error.value.status_code == 401
+    fresh = accounts.login("sessions@example.com", "new-correct-password")
+    assert accounts.verify_token(fresh["access_token"])["email"] == "sessions@example.com"
