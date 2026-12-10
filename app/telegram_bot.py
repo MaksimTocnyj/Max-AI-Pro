@@ -16,7 +16,10 @@ def uid(update): return str(update.effective_user.id)
 
 async def start(update:Update,context:ContextTypes.DEFAULT_TYPE):
     if update.message:
-        await update.message.reply_text('Привет! Я Max AI. Напиши сообщение или отправь голос/фото. Команды: /voice_consent, /voice_off, /adult, /adult_accept, /adult_off, /image ТЕКСТ, /say ТЕКСТ, /reset')
+        await update.message.reply_text('Привет! Я Max AI — самостоятельный ИИ-помощник. Можешь задать вопрос обычным сообщением, продолжить диалог, отправить голос или фото. Команды: /help, /reset, /voice_consent, /voice_off, /adult, /adult_off, /image ТЕКСТ, /say ТЕКСТ')
+
+async def help_command(update:Update,context:ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text('Я отвечаю на вопросы, учитываю контекст диалога и ищу сведения в подключённой базе знаний.\\n\\n/reset — очистить историю.\\n/voice_consent — подтвердить право на использование образца своего голоса.\\n/voice_off — выключить голосовой профиль.\\n/adult — правила взрослого режима.\\n/adult_accept — включить взрослый тон после подтверждения совершеннолетия.\\n/adult_off — выключить.\\n/image описание — создать изображение (если подключён медиа-движок).\\n/say текст — озвучить текст сохранённым голосом.')
 
 async def reset(update:Update,context:ContextTypes.DEFAULT_TYPE):
     if not update.message or not update.effective_user: return
@@ -39,11 +42,11 @@ async def voice_off(update:Update,context:ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text('Клонирование выключено, ID голосового профиля очищен.')
 
 async def adult(update:Update,context:ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text('Режим 18+ допускает крепкую лексику и взрослую тематику. Только для совершеннолетних. Для включения подтвердите 18+ и согласие с правилами командой /adult_accept. Запрещены сексуальный контент с несовершеннолетними и интимные изображения без согласия.')
+    await update.message.reply_text('Режим 18+ допускает крепкую лексику и взрослую тематику в рамках закона и правил безопасности. Для включения подтвердите совершеннолетие командой /adult_accept. Запрещены сексуальный контент с несовершеннолетними и интимные изображения без согласия.')
 
 async def adult_accept(update:Update,context:ContextTypes.DEFAULT_TYPE):
     store.set_setting('telegram',uid(update),'adult_mode','true')
-    await update.message.reply_text('Свободный режим включён. Отключить: /adult_off.')
+    await update.message.reply_text('Взрослый стиль общения включён. Это не отключает правила безопасности. Выключить: /adult_off.')
 
 async def adult_off(update:Update,context:ContextTypes.DEFAULT_TYPE):
     store.set_setting('telegram',uid(update),'adult_mode','false')
@@ -116,18 +119,22 @@ async def photo_message(update:Update,context:ContextTypes.DEFAULT_TYPE):
 
 async def message(update:Update,context:ContextTypes.DEFAULT_TYPE):
     if not update.message or not update.effective_user: return
+    text=update.message.text or ''
+    if not text.strip(): return
+    if store.get_setting('telegram',uid(update),'adult_mode')=='true':
+        text='[Свободный стиль общения: допустимы грубая лексика и взрослая тематика в рамках закона и правил безопасности.]\\n'+text
     try:
-        text=update.message.text or ''
-        if store.get_setting('telegram',uid(update),'adult_mode')=='true':
-            text='[Свободный режим: допустимы грубая лексика и взрослая тематика в рамках закона и правил безопасности.]\n'+text
-        async with httpx.AsyncClient(timeout=180) as client:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(330, connect=15)) as client:
             r=await client.post(f'{config.API_BASE_URL}/v1/chat/completions',json={'client_id':'telegram','user_id':uid(update),'message':text},headers=headers())
             r.raise_for_status()
             answer=r.json()['choices'][0]['message']['content']
         await update.message.reply_text(answer[:4000])
+    except httpx.HTTPStatusError as exc:
+        logging.exception('AI API returned HTTP %s', exc.response.status_code)
+        await update.message.reply_text(f'Max AI API вернул ошибку {exc.response.status_code}. Проверьте состояние модели и API.')
     except Exception:
-        logging.exception('AI API error')
-        await update.message.reply_text('Не удалось получить ответ. Проверьте Max AI API и модель.')
+        logging.exception('AI API connection or generation error')
+        await update.message.reply_text('Модель не успела ответить или API временно недоступен. Попробуйте ещё раз через минуту.')
 
 async def admin(update:Update,context:ContextTypes.DEFAULT_TYPE):
     if not update.message: return
@@ -140,11 +147,9 @@ def main():
     store.init_db()
     if not config.TELEGRAM_BOT_TOKEN: raise SystemExit('Set TELEGRAM_BOT_TOKEN in Railway Variables')
     app=Application.builder().token(config.TELEGRAM_BOT_TOKEN).build()
-    for name,handler in [('start',start),('reset',reset),('admin',admin),('voice_consent',voice_consent),('voice_off',voice_off),('adult',adult),('adult_accept',adult_accept),('adult_off',adult_off),('image',image_command),('say',say)]:
+    for name,handler in [('start',start),('help',help_command),('reset',reset),('admin',admin),('voice_consent',voice_consent),('voice_off',voice_off),('adult',adult),('adult_accept',adult_accept),('adult_off',adult_off),('image',image_command),('say',say)]:
         app.add_handler(CommandHandler(name,handler))
     app.add_handler(MessageHandler(filters.VOICE | filters.AUDIO,audio_message))
     app.add_handler(MessageHandler(filters.PHOTO,photo_message))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND,message))
     app.run_polling()
-
-if __name__=='__main__': main()
