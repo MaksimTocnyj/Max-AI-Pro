@@ -19,7 +19,7 @@ async def start(update:Update,context:ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text('Привет! Я Max AI — самостоятельный ИИ-помощник. Можешь задать вопрос обычным сообщением, продолжить диалог, отправить голос или фото. Команды: /help, /reset, /voice_consent, /voice_off, /adult, /adult_off, /image ТЕКСТ, /say ТЕКСТ')
 
 async def help_command(update:Update,context:ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text('Я отвечаю на вопросы, учитываю контекст диалога и ищу сведения в подключённой базе знаний.\\n\\n/reset — очистить историю.\\n/voice_consent — подтвердить право на использование образца своего голоса.\\n/voice_off — выключить голосовой профиль.\\n/adult — правила взрослого режима.\\n/adult_accept — включить взрослый тон после подтверждения совершеннолетия.\\n/adult_off — выключить.\\n/image описание — создать изображение (если подключён медиа-движок).\\n/say текст — озвучить текст сохранённым голосом.')
+    await update.message.reply_text('Я отвечаю на вопросы, учитываю контекст диалога и ищу сведения в подключённой базе знаний.\n\n/reset — очистить историю.\n/voice_consent — подтвердить право на использование образца своего голоса.\n/voice_off — выключить голосовой профиль.\n/adult — правила взрослого режима.\n/adult_accept — включить взрослый тон после подтверждения совершеннолетия.\n/adult_off — выключить.\n/image описание — создать изображение (если подключён медиа-движок).\n/say текст — озвучить текст сохранённым голосом.')
 
 async def reset(update:Update,context:ContextTypes.DEFAULT_TYPE):
     if not update.message or not update.effective_user: return
@@ -122,7 +122,7 @@ async def message(update:Update,context:ContextTypes.DEFAULT_TYPE):
     text=update.message.text or ''
     if not text.strip(): return
     if store.get_setting('telegram',uid(update),'adult_mode')=='true':
-        text='[Свободный стиль общения: допустимы грубая лексика и взрослая тематика в рамках закона и правил безопасности.]\\n'+text
+        text='[Свободный стиль общения: допустимы грубая лексика и взрослая тематика в рамках закона и правил безопасности.]\n'+text
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(330, connect=15)) as client:
             r=await client.post(f'{config.API_BASE_URL}/v1/chat/completions',json={'client_id':'telegram','user_id':uid(update),'message':text},headers=headers())
@@ -141,7 +141,7 @@ async def admin(update:Update,context:ContextTypes.DEFAULT_TYPE):
     if not is_owner(update):
         await update.message.reply_text('Команда доступна только владельцу.')
         return
-    await update.message.reply_text('Панель владельца Max AI\\nСтатус: бот запущен.\\nКоманды: /start, /reset, /admin')
+    await update.message.reply_text('Панель владельца Max AI\nСтатус: бот запущен.\nКоманды: /start, /reset, /admin')
 
 def main():
     store.init_db()
