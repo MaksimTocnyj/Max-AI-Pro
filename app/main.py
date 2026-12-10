@@ -335,6 +335,21 @@ async def account_reset(authorization: str | None = Header(default=None)):
     return {"ok": True}
 
 
+
+class LinkTelegram(BaseModel):
+    init_data: str = Field(min_length=1, max_length=10000)
+
+
+@app.post("/v1/app/link-telegram")
+async def account_link_telegram(body: LinkTelegram, authorization: str | None = Header(default=None)):
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Account session required")
+    account = accounts.verify_token(authorization[7:])
+    identity = verify_telegram_webapp(body.init_data)
+    store.set_setting("telegram", identity["user_id"], "account_id", account["id"])
+    return {"ok": True, "telegram_linked": True}
+
+
 @app.post('/v1/telegram/webapp/owner')
 async def telegram_webapp_owner(body: TelegramWebAppRequest):
     identity = verify_telegram_webapp(body.init_data)
