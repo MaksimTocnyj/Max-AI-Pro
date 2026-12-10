@@ -1,16 +1,9 @@
-"""Email/password accounts and signed bearer sessions for Max AI clients."""
-import base64
-import hashlib
-import hmac
-import json
-import re
-import secrets
-import time
-import uuid
+"""Email/password accounts with mandatory email verification and signed sessions."""
+import base64, hashlib, hmac, json, re, secrets, time, uuid
 from fastapi import HTTPException
 from . import config, store
 
-EMAIL_RE = re.compile(r"^[^\s@]{1,64}@[^\s@]{1,190}\.[^\s@]{2,63}$")
+EMAIL_RE = re.compile(r"^[^\\s@]{1,64}@[^\\s@]{1,190}\\.[^\\s@]{2,63}$")
 
 
 def _b64(data: bytes) -> str:
@@ -30,8 +23,7 @@ def _issue_token(account_id: str, email: str) -> str:
         raise HTTPException(status_code=503, detail="Account authentication is not configured")
     now = int(time.time())
     payload = _b64(json.dumps({"sub": account_id, "email": email, "iat": now,
-                               "exp": now + config.AUTH_TOKEN_TTL_SECONDS},
-                              separators=(",", ":")).encode())
+                               "exp": now + config.AUTH_TOKEN_TTL_SECONDS}, separators=(",", ":")).encode())
     signature = _b64(hmac.new(config.AUTH_SECRET.encode(), payload.encode(), hashlib.sha256).digest())
     return payload + "." + signature
 
@@ -47,50 +39,73 @@ def verify_token(token: str) -> dict:
         data = json.loads(_unb64(payload))
         if int(data["exp"]) < int(time.time()):
             raise ValueError("expired")
-        return {"id": str(data["sub"]), "email": str(data["email"])}
+        with store.connect() as c:
+            row = c.execute("SELECT email,email_verified FROM accounts WHERE id=?", (str(data["sub"]),)).fetchone()
+        if not row or not row["email_verified"] or row["email"].lower() != str(data["email"]).lower():
+            raise ValueError("account not verified or inactive")
+        return {"id": str(data["sub"]), "email": row["email"], "email_verified": True}
     except Exception:
-        raise HTTPException(status_code=401, detail="Invalid or expired account session")
+        raise HTTPException(status_code=401, detail="Invalid, expired, or unverified account session")
 
 
 def register(email: str, password: str) -> dict:
     email = email.strip().lower()
     if not EMAIL_RE.match(email):
-        raise HTTPException(status_code=422, detail="Enter a valid email address")
+        raise HTTPException(status_code=422, detail="Введите корректный адрес электронной почты")
     if len(password) < 10 or len(password) > 128:
-        raise HTTPException(status_code=422, detail="Password must be 10–128 characters")
+        raise HTTPException(status_code=422, detail="Пароль должен содержать от 10 до 128 символов")
     salt = secrets.token_bytes(16)
     account_id = str(uuid.uuid4())
     password_hash = _password_hash(password, salt)
     try:
         with store.connect() as c:
-            c.execute("INSERT INTO accounts(id,email,password_hash,password_salt) VALUES(?,?,?,?)",
+            c.execute("INSERT INTO accounts(id,email,password_hash,password_salt,email_verified) VALUES(?,?,?,?,0)",
                       (account_id, email, password_hash, _b64(salt)))
     except Exception as exc:
         if "UNIQUE" in str(exc).upper():
-            raise HTTPException(status_code=409, detail="An account with this email already exists")
+            raise HTTPException(status_code=409, detail="Аккаунт с таким email уже существует. Попробуйте войти или запросить письмо повторно.")
         raise
-    return {"access_token": _issue_token(account_id, email), "token_type": "bearer",
+    raw = secrets.token_urlsafe(32)
+    digest = hashlib.sha256(raw.encode()).hexdigest()
+    with store.connect() as c:
+        c.execute("INSERT INTO email_verification_tokens(token_hash,account_id,expires_at) VALUES(?,?,?)",
+                  (digest, account_id, int(time.time()) + 86400))
+    return {"user": {"id": account_id, "email": email, "email_verified": False}, "verification_token": raw}
+
+
+def verify_email(raw_token: str) -> dict:
+    digest = hashlib.sha256(raw_token.encode()).hexdigest()
+    now = int(time.time())
+    with store.connect() as c:
+        row = c.execute("""SELECT t.account_id,a.email FROM email_verification_tokens t
+                           JOIN accounts a ON a.id=t.account_id
+                           WHERE t.token_hash=? AND t.used_at IS NULL AND t.expires_at>=?""",
+                        (digest, now)).fetchone()
+        if not row:
+            raise HTTPException(status_code=400, detail="Ссылка подтверждения недействительна или устарела")
+        c.execute("UPDATE accounts SET email_verified=1 WHERE id=?", (row["account_id"],))
+        c.execute("UPDATE email_verification_tokens SET used_at=? WHERE token_hash=?", (now, digest))
+        c.execute("DELETE FROM email_verification_tokens WHERE account_id=? AND token_hash<>?",
+                  (row["account_id"], digest))
+    return {"access_token": _issue_token(row["account_id"], row["email"]), "token_type": "bearer",
             "expires_in": config.AUTH_TOKEN_TTL_SECONDS,
-            "user": {"id": account_id, "email": email, "email_verified": False}}
+            "user": {"id": row["account_id"], "email": row["email"], "email_verified": True}}
 
 
 def login(email: str, password: str) -> dict:
     email = email.strip().lower()
     now = int(time.time())
     with store.connect() as c:
-        row = c.execute("SELECT id,email,password_hash,password_salt FROM accounts WHERE email=?",
+        row = c.execute("SELECT id,email,password_hash,password_salt,email_verified FROM accounts WHERE email=?",
                         (email,)).fetchone()
-        attempt = c.execute("SELECT attempts,window_started FROM auth_attempts WHERE email=?",
-                            (email,)).fetchone()
+        attempt = c.execute("SELECT attempts,window_started FROM auth_attempts WHERE email=?", (email,)).fetchone()
         if attempt and now - int(attempt["window_started"]) < 900 and int(attempt["attempts"]) >= 10:
-            raise HTTPException(status_code=429, detail="Too many login attempts. Try again in 15 minutes.")
+            raise HTTPException(status_code=429, detail="Слишком много попыток. Попробуйте через 15 минут.")
         if not row:
-            salt = b"max-ai-invalid-user"
-            _password_hash(password[:128], salt)
+            _password_hash(password[:128], b"max-ai-invalid-user")
             ok = False
         else:
-            ok = hmac.compare_digest(_password_hash(password, _unb64(row["password_salt"])),
-                                     row["password_hash"])
+            ok = hmac.compare_digest(_password_hash(password, _unb64(row["password_salt"])), row["password_hash"])
         if not ok:
             if attempt and now - int(attempt["window_started"]) < 900:
                 c.execute("UPDATE auth_attempts SET attempts=attempts+1 WHERE email=?", (email,))
@@ -99,8 +114,10 @@ def login(email: str, password: str) -> dict:
                           "ON CONFLICT(email) DO UPDATE SET attempts=1,window_started=excluded.window_started",
                           (email, 1, now))
             c.commit()
-            raise HTTPException(status_code=401, detail="Incorrect email or password")
+            raise HTTPException(status_code=401, detail="Неверная почта или пароль")
         c.execute("DELETE FROM auth_attempts WHERE email=?", (email,))
+    if not row["email_verified"]:
+        raise HTTPException(status_code=403, detail="Сначала подтвердите email по ссылке из письма Max AI.")
     return {"access_token": _issue_token(row["id"], row["email"]), "token_type": "bearer",
             "expires_in": config.AUTH_TOKEN_TTL_SECONDS,
-            "user": {"id": row["id"], "email": row["email"], "email_verified": False}}
+            "user": {"id": row["id"], "email": row["email"], "email_verified": True}}
