@@ -65,9 +65,9 @@ def _knowledge_context(query):
     )
 
 
-async def reply(client_id, user_id, message, model_id=None):
+async def reply(client_id, user_id, message, model_id=None, external_history=None, save_history=True, extra_system=''):
     profile = model_registry.get_model(model_id)
-    history = store.history(client_id, user_id)
+    history = external_history if external_history is not None else store.history(client_id, user_id)
     knowledge_context = _knowledge_context(message)
     prompt_override = store.get_setting("global", "system", "system_prompt_override", "") or ""
     system = (
@@ -112,8 +112,9 @@ async def reply(client_id, user_id, message, model_id=None):
                 answer = (assistant.get("content") or "").strip()
                 if not answer:
                     raise RuntimeError("The model returned an empty answer")
-                store.save(client_id, user_id, "user", message)
-                store.save(client_id, user_id, "assistant", answer)
+                if save_history:
+                    store.save(client_id, user_id, "user", message)
+                    store.save(client_id, user_id, "assistant", answer)
                 return answer
             messages.append(assistant)
             for call in assistant["tool_calls"]:
