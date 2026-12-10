@@ -1,0 +1,10 @@
+{
+  "appId": "com.maxai.app",
+  "appName": "Max AI",
+  "webDir": "www",
+  "server": {
+    "url": "https://max-ai-api-production.up.railway.app/app/",
+    "cleartext": false,
+    "allowNavigation": ["max-ai-api-production.up.railway.app"]
+  }
+}
