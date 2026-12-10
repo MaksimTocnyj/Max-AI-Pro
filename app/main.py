@@ -16,6 +16,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from . import config, store, engine, mcp_client, model_registry, knowledge, knowledge_seed, learning, accounts, emailer
+from .evolution.api import router as evolution_router, configure as configure_evolution
 
 logger = logging.getLogger("max_ai.api")
 
@@ -23,6 +24,7 @@ logger = logging.getLogger("max_ai.api")
 @asynccontextmanager
 async def lifespan(app):
     store.init_db()
+    configure_evolution(store.connect)
     knowledge_seed.seed_knowledge()
     task = asyncio.create_task(learning.maintenance_loop())
     yield
@@ -34,6 +36,7 @@ async def lifespan(app):
 
 
 app = FastAPI(title="Max AI Platform API", version="1.7.0", lifespan=lifespan)
+app.include_router(evolution_router)
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_credentials=False, allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"], allow_headers=["Authorization", "Content-Type"])
 
 
