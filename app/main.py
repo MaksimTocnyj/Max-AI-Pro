@@ -3,15 +3,18 @@ import hmac
 import logging
 import time
 import base64
-from urllib.parse import urlencode
+import json
+import asyncio
+from urllib.parse import urlencode, parse_qsl
 from contextlib import asynccontextmanager
 
 import httpx
 from fastapi import FastAPI, Header, HTTPException, UploadFile, File, Form
+from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-from . import config, store, engine, mcp_client, model_registry, knowledge, knowledge_seed
+from . import config, store, engine, mcp_client, model_registry, knowledge, knowledge_seed, learning
 
 logger = logging.getLogger("max_ai.api")
 
@@ -20,7 +23,13 @@ logger = logging.getLogger("max_ai.api")
 async def lifespan(app):
     store.init_db()
     knowledge_seed.seed_knowledge()
+    task = asyncio.create_task(learning.maintenance_loop())
     yield
+    task.cancel()
+    try:
+        await task
+    except asyncio.CancelledError:
+        pass
 
 
 app = FastAPI(title="Max AI Platform API", version="1.6.0", lifespan=lifespan)
@@ -56,6 +65,22 @@ class Feedback(BaseModel):
     rating: int = Field(ge=1, le=5)
     comment: str = Field(default="", max_length=2000)
 
+
+class TelegramWebAppRequest(BaseModel):
+    init_data: str = Field(min_length=1, max_length=10000)
+
+
+class TelegramWebAppChat(TelegramWebAppRequest):
+    message: str = Field(min_length=1, max_length=12000)
+
+
+class TelegramWebAppFeedback(TelegramWebAppRequest):
+    rating: int = Field(ge=1, le=5)
+    comment: str = Field(default='', max_length=2000)
+
+
+class TelegramWebAppProposal(TelegramWebAppRequest):
+    proposal_id: str = Field(min_length=1, max_length=100)
 
 def auth(value: str | None) -> None:
     if not config.MAX_API_KEYS:
@@ -169,6 +194,38 @@ async def knowledge_delete(doc_id: str, authorization: str | None = Header(defau
 
 
 
+
+def verify_telegram_webapp(init_data: str) -> dict:
+    if not config.TELEGRAM_BOT_TOKEN:
+        raise HTTPException(status_code=503, detail='Telegram Web App authentication is not configured')
+    try:
+        pairs = dict(parse_qsl(init_data, keep_blank_values=True, strict_parsing=True))
+        supplied_hash = pairs.pop('hash', '')
+        auth_date = int(pairs.get('auth_date', '0'))
+        now = int(time.time())
+        if not supplied_hash or auth_date > now + 60 or now - auth_date > config.TELEGRAM_WEBAPP_INIT_TTL:
+            raise ValueError('expired or missing hash')
+        check_string = '\n'.join(f'{key}={value}' for key, value in sorted(pairs.items()))
+        secret = hmac.new(b'WebAppData', config.TELEGRAM_BOT_TOKEN.encode(), hashlib.sha256).digest()
+        expected = hmac.new(secret, check_string.encode(), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(supplied_hash, expected):
+            raise ValueError('signature mismatch')
+        user = json.loads(pairs.get('user', '{}'))
+        user_id = str(user.get('id', ''))
+        if not user_id.isdigit():
+            raise ValueError('invalid user')
+        return {'user_id': user_id, 'user': user, 'is_owner': user_id == config.OWNER_TELEGRAM_ID}
+    except (ValueError, TypeError, json.JSONDecodeError):
+        raise HTTPException(status_code=401, detail='Invalid or expired Telegram Web App session')
+
+
+def require_telegram_owner(init_data: str) -> dict:
+    identity = verify_telegram_webapp(init_data)
+    if not identity['is_owner']:
+        raise HTTPException(status_code=403, detail='Owner access required')
+    return identity
+
+
 def verify_vk_launch(params: dict[str, str]) -> str:
     if not config.VK_APP_ID or not config.VK_APP_SECRET:
         raise HTTPException(status_code=503, detail="VK Mini App authentication is not configured")
@@ -206,6 +263,67 @@ async def vk_chat(body: VKChat):
     return {"answer": answer, "user_id": user_id}
 
 
+
+
+
+@app.post('/v1/telegram/webapp/owner')
+async def telegram_webapp_owner(body: TelegramWebAppRequest):
+    identity = verify_telegram_webapp(body.init_data)
+    return {'ok': True, 'is_owner': identity['is_owner'], 'user_id': identity['user_id'],
+            'owner_vk_profile': config.OWNER_VK_PROFILE_URL}
+
+
+@app.post('/v1/telegram/webapp/chat')
+async def telegram_webapp_chat(body: TelegramWebAppChat):
+    identity = verify_telegram_webapp(body.init_data)
+    try:
+        answer = await engine.reply('telegram-webapp', identity['user_id'], body.message)
+        return {'answer': answer, 'user_id': identity['user_id']}
+    except Exception:
+        logger.exception('Telegram Web App inference failed for user_id=%s', identity['user_id'])
+        raise HTTPException(status_code=502, detail='Max AI model could not process the request')
+
+
+@app.post('/v1/telegram/webapp/reset')
+async def telegram_webapp_reset(body: TelegramWebAppRequest):
+    identity = verify_telegram_webapp(body.init_data)
+    store.clear('telegram-webapp', identity['user_id'])
+    return {'ok': True}
+
+
+@app.post('/v1/telegram/webapp/feedback')
+async def telegram_webapp_feedback(body: TelegramWebAppFeedback):
+    identity = verify_telegram_webapp(body.init_data)
+    feedback_id = store.save_feedback('telegram-webapp', identity['user_id'], body.rating, body.comment)
+    return {'ok': True, 'feedback_id': feedback_id}
+
+
+@app.post('/v1/telegram/webapp/learning/status')
+async def telegram_webapp_learning_status(body: TelegramWebAppRequest):
+    require_telegram_owner(body.init_data)
+    proposals = store.list_improvement_proposals(100)
+    return {'feedback_count': store.latest_feedback_id(),
+            'pending_count': sum(1 for p in proposals if p['status'] == 'pending'),
+            'proposals': proposals[:20], 'cycles': store.learning_cycle_history(20)}
+
+
+@app.post('/v1/telegram/webapp/learning/run')
+async def telegram_webapp_learning_run(body: TelegramWebAppRequest):
+    require_telegram_owner(body.init_data)
+    try:
+        return await learning.run_cycle(force=False)
+    except Exception:
+        logger.exception('Owner-triggered learning cycle failed')
+        raise HTTPException(status_code=502, detail='Learning cycle failed; see server logs')
+
+
+@app.post('/v1/telegram/webapp/learning/approve')
+async def telegram_webapp_learning_approve(body: TelegramWebAppProposal):
+    require_telegram_owner(body.init_data)
+    proposal = store.approve_improvement_proposal(body.proposal_id)
+    if proposal is None:
+        raise HTTPException(status_code=404, detail='Pending proposal not found')
+    return {'ok': True, 'status': 'approved'}
 
 
 @app.post("/v1/feedback")
@@ -307,3 +425,6 @@ async def reset(client_id: str, user_id: str, authorization: str | None = Header
     auth(authorization)
     store.clear(client_id, user_id)
     return {"ok": True}
+
+
+app.mount('/telegram-app', StaticFiles(directory='app/static/telegram', html=True), name='telegram-app')
