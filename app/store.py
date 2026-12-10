@@ -57,17 +57,21 @@ def add_knowledge_document(title, text, source='', filename='', content_hash='')
     chunks = split_chunks(text)
     if not chunks:
         raise ValueError('Document contains no indexable text')
-    doc_id = str(uuid.uuid4())
     with connect() as c:
+        if content_hash:
+            existing = c.execute('SELECT id,title,source,filename,chunk_count FROM knowledge_documents WHERE content_hash=?',(content_hash,)).fetchone()
+            if existing:
+                return {'id':existing['id'],'title':existing['title'],'source':existing['source'],'filename':existing['filename'],'chunks':existing['chunk_count'],'duplicate':True}
+        doc_id = str(uuid.uuid4())
         c.execute('INSERT INTO knowledge_documents(id,title,source,filename,content_hash,chunk_count) VALUES(?,?,?,?,?,?)',
                   (doc_id, title[:300], source[:2000], filename[:255], content_hash, len(chunks)))
         c.executemany('INSERT INTO knowledge_fts(chunk_text,doc_id,title,source) VALUES(?,?,?,?)',
                       [(part, doc_id, title[:300], source[:2000]) for part in chunks])
-    return {'id':doc_id,'title':title[:300],'source':source,'filename':filename,'chunks':len(chunks)}
+    return {'id':doc_id,'title':title[:300],'source':source,'filename':filename,'chunks':len(chunks),'duplicate':False}
 
 
 def search_knowledge(query, limit=5):
-    terms = re.findall(r'[\w-]{2,}', query.lower(), flags=re.UNICODE)[:12]
+    terms = re.findall(r'[\\w-]{2,}', query.lower(), flags=re.UNICODE)[:12]
     if not terms:
         return []
     match = ' OR '.join('"' + term.replace('"','') + '"' for term in terms)
