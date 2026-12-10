@@ -118,32 +118,42 @@ async def search_web(query: str, limit: int = 5):
 async def open_web_page(url: str):
     current = await _public_url(url)
     headers = {"User-Agent": "MaxAI/1.0 (+public web research)"}
+    response_url = current
+    content_type = ""
+    raw = ""
     async with httpx.AsyncClient(timeout=httpx.Timeout(20, connect=8),
                                  follow_redirects=False, headers=headers) as client:
-        response = None
         for hop in range(MAX_REDIRECTS + 1):
-            response = await client.get(current)
-            if not response.is_redirect:
+            async with client.stream("GET", current) as response:
+                if response.is_redirect:
+                    if hop == MAX_REDIRECTS:
+                        return {"url": current, "error": "Too many redirects"}
+                    target = urljoin(current, response.headers.get("location", ""))
+                    current = await _public_url(target)
+                    continue
+                response.raise_for_status()
+                content_type = response.headers.get("content-type", "").lower()
+                if "text/html" not in content_type and "text/plain" not in content_type:
+                    return {"url": str(response.url), "error": "Only HTML and plain-text pages are supported"}
+                chunks = []
+                size = 0
+                async for chunk in response.aiter_bytes():
+                    size += len(chunk)
+                    if size > MAX_PAGE_BYTES:
+                        return {"url": str(response.url), "error": "Page exceeds the 2 MB text extraction limit"}
+                    chunks.append(chunk)
+                response_url = str(response.url)
+                encoding = response.encoding or "utf-8"
+                raw = b"".join(chunks).decode(encoding, errors="replace")
                 break
-            if hop == MAX_REDIRECTS:
-                return {"url": current, "error": "Too many redirects"}
-            target = urljoin(current, response.headers.get("location", ""))
-            current = await _public_url(target)
-        response.raise_for_status()
-        content_type = response.headers.get("content-type", "").lower()
-        if "text/html" not in content_type and "text/plain" not in content_type:
-            return {"url": str(response.url), "error": "Only HTML and plain-text pages are supported"}
-        if len(response.content) > MAX_PAGE_BYTES:
-            return {"url": str(response.url), "error": "Page exceeds the 2 MB text extraction limit"}
-        raw = response.text
     if "text/plain" in content_type:
-        title = str(response.url)[:300]
+        title = response_url[:300]
         text = raw
     else:
         parser = _TextExtractor()
         parser.feed(raw)
-        title = parser.title or str(response.url)[:300]
-        text = "\n".join(parser.parts)
-    text = "\n".join(line.strip() for line in text.splitlines() if line.strip())
-    return {"url": str(response.url), "title": title, "content": text[:MAX_PAGE_CHARS],
+        title = parser.title or response_url[:300]
+        text = "\\n".join(parser.parts)
+    text = "\\n".join(line.strip() for line in text.splitlines() if line.strip())
+    return {"url": response_url, "title": title, "content": text[:MAX_PAGE_CHARS],
             "truncated": len(text) > MAX_PAGE_CHARS, "content_type": content_type}
