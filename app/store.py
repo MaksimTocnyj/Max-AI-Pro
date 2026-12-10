@@ -136,15 +136,29 @@ def add_knowledge_document(title, text, source='', filename='', content_hash='')
 
 
 def search_knowledge(query, limit=5):
-    terms = re.findall(r'[\w-]{2,}', query.lower(), flags=re.UNICODE)[:12]
+    """Rank knowledge chunks with FTS5 and return source-aware excerpts."""
+    terms = re.findall(r'[\\w-]{2,}', str(query).lower(), flags=re.UNICODE)[:16]
     if not terms:
         return []
-    match = ' OR '.join('"' + term.replace('"','') + '"' for term in terms)
+    match = ' OR '.join('"' + term.replace('"', '""') + '"' for term in terms)
+    bounded_limit = max(1, min(int(limit), 10))
     with connect() as c:
-        rows = c.execute('''SELECT doc_id,title,source,chunk_text,bm25(knowledge_fts) AS score
+        rows = c.execute('''SELECT doc_id,title,source,chunk_text,
+                                   snippet(knowledge_fts,0,'[',']',' … ',32) AS excerpt,
+                                   bm25(knowledge_fts) AS score
                             FROM knowledge_fts WHERE knowledge_fts MATCH ?
-                            ORDER BY score LIMIT ?''',(match,max(1,min(int(limit),10)))).fetchall()
+                            ORDER BY score LIMIT ?''', (match, bounded_limit)).fetchall()
     return [dict(r) for r in rows]
+
+
+def knowledge_stats():
+    with connect() as c:
+        row = c.execute('''SELECT COUNT(*) AS documents,
+                                  COALESCE(SUM(chunk_count),0) AS chunks
+                           FROM knowledge_documents''').fetchone()
+        fts = c.execute('SELECT COUNT(*) AS indexed_chunks FROM knowledge_fts').fetchone()
+    return {"documents": int(row["documents"]), "chunks": int(row["chunks"]),
+            "indexed_chunks": int(fts["indexed_chunks"])}
 
 
 def list_knowledge_documents(limit=100):
