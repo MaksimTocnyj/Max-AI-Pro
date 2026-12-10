@@ -73,6 +73,26 @@ def history(client, user):
     return [{'role':r['role'],'content':r['content']} for r in reversed(rows)]
 
 
+def list_app_chats(account_id, limit=50):
+    with connect() as c:
+        rows = c.execute("""SELECT client, MAX(id) AS last_id
+                            FROM messages
+                            WHERE user=? AND client LIKE 'max-app-%'
+                            GROUP BY client ORDER BY last_id DESC LIMIT ?""",
+                         (account_id, max(1, min(int(limit), 100)))).fetchall()
+        result = []
+        for row in rows:
+            client = row["client"]
+            first = c.execute("SELECT content FROM messages WHERE client=? AND user=? AND role='user' ORDER BY id LIMIT 1",
+                              (client, account_id)).fetchone()
+            last = c.execute("SELECT content FROM messages WHERE id=?", (row["last_id"],)).fetchone()
+            result.append({"id": client.removeprefix("max-app-"),
+                           "title": ((first["content"] if first else "Новый чат") or "Новый чат")[:60],
+                           "preview": ((last["content"] if last else "") or "")[:120],
+                           "updated_id": row["last_id"]})
+        return result
+
+
 def save(client, user, role, content):
     with connect() as c:
         c.execute('INSERT INTO messages(client,user,role,content) VALUES(?,?,?,?)',(client,user,role,content))
