@@ -63,7 +63,7 @@ async def reply(client_id, user_id, message, model_id=None):
     tool_map = {f"mcp__{t['server']}__{t['name']}": t for t in tools}
     payload = {
         "model": profile["model"], "messages": messages,
-        "temperature": profile["temperature"], "max_tokens": 256,
+        "temperature": profile["temperature"], "max_tokens": config.MAX_OUTPUT_TOKENS,
     }
     if tools:
         payload["tools"] = _openai_tools(tools)
