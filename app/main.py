@@ -27,12 +27,14 @@ async def lifespan(app):
     configure_evolution(store.connect)
     knowledge_seed.seed_knowledge()
     task = asyncio.create_task(learning.maintenance_loop())
+    warmup_task = asyncio.create_task(engine.warmup_model())
     yield
-    task.cancel()
-    try:
-        await task
-    except asyncio.CancelledError:
-        pass
+    for background_task in (task, warmup_task):
+        background_task.cancel()
+        try:
+            await background_task
+        except asyncio.CancelledError:
+            pass
 
 
 app = FastAPI(title="Max AI Platform API", version="1.7.0", lifespan=lifespan)
