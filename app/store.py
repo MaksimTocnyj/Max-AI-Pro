@@ -14,7 +14,15 @@ def init_db():
         c.execute('''CREATE TABLE IF NOT EXISTS accounts (
             id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE COLLATE NOCASE,
             password_hash TEXT NOT NULL, password_salt TEXT NOT NULL,
+            email_verified INTEGER NOT NULL DEFAULT 0,
             created_at TEXT DEFAULT CURRENT_TIMESTAMP
+        )''')
+        cols = {r["name"] for r in c.execute("PRAGMA table_info(accounts)").fetchall()}
+        if "email_verified" not in cols:
+            c.execute("ALTER TABLE accounts ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 0")
+        c.execute('''CREATE TABLE IF NOT EXISTS email_verification_tokens (
+            token_hash TEXT PRIMARY KEY, account_id TEXT NOT NULL, expires_at INTEGER NOT NULL,
+            used_at INTEGER DEFAULT NULL
         )''')
         c.execute('''CREATE TABLE IF NOT EXISTS auth_attempts (
             email TEXT PRIMARY KEY, attempts INTEGER NOT NULL DEFAULT 0,
