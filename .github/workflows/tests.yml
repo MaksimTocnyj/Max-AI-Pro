@@ -1,4 +1,4 @@
-name: Max AI tests
+name: Max AI quality checks
 
 on:
   push:
@@ -6,13 +6,21 @@ on:
   pull_request:
 
 jobs:
-  pytest:
+  quality:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
         with:
-          python-version: '3.12'
+          python-version: "3.12"
           cache: pip
-      - run: pip install -r requirements-dev.txt
-      - run: pytest -q
+      - name: Install development dependencies
+        run: python -m pip install -r requirements-dev.txt
+      - name: Compile application
+        run: python -m compileall -q app sdk
+      - name: Run regression tests
+        env:
+          PYTHONPATH: .
+        run: pytest -q
