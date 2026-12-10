@@ -15,7 +15,8 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-from . import config, store, engine, mcp_client, model_registry, knowledge, knowledge_seed, learning, accounts, emailer
+from . import config, store, engine, mcp_client, model_registry, knowledge, knowledge_seed, learning, accounts, emailer, web_search
+from .evolution.api import router as evolution_router, configure as configure_evolution
 
 logger = logging.getLogger("max_ai.api")
 
@@ -23,17 +24,21 @@ logger = logging.getLogger("max_ai.api")
 @asynccontextmanager
 async def lifespan(app):
     store.init_db()
+    configure_evolution(store.connect)
     knowledge_seed.seed_knowledge()
     task = asyncio.create_task(learning.maintenance_loop())
+    warmup_task = asyncio.create_task(engine.warmup_model())
     yield
-    task.cancel()
-    try:
-        await task
-    except asyncio.CancelledError:
-        pass
+    for background_task in (task, warmup_task):
+        background_task.cancel()
+        try:
+            await background_task
+        except asyncio.CancelledError:
+            pass
 
 
 app = FastAPI(title="Max AI Platform API", version="1.7.0", lifespan=lifespan)
+app.include_router(evolution_router)
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_credentials=False, allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"], allow_headers=["Authorization", "Content-Type"])
 
 
@@ -63,6 +68,26 @@ class KnowledgeSearch(BaseModel):
     limit: int = Field(default=5, ge=1, le=10)
 
 
+class WebSearchRequest(BaseModel):
+    query: str = Field(min_length=2, max_length=500)
+    limit: int = Field(default=5, ge=1, le=8)
+
+
+class WebOpenRequest(BaseModel):
+    url: str = Field(min_length=8, max_length=2048)
+
+
+class WebResearchRequest(BaseModel):
+    query: str = Field(min_length=2, max_length=500)
+    limit: int = Field(default=6, ge=1, le=8)
+    pages: int = Field(default=2, ge=1, le=3)
+
+
+class KnowledgeImportURL(BaseModel):
+    url: str = Field(min_length=8, max_length=2048)
+    title: str = Field(default="", max_length=300)
+
+
 class Feedback(BaseModel):
     client_id: str = Field(min_length=1, max_length=100)
     user_id: str = Field(min_length=1, max_length=150)
@@ -89,6 +114,11 @@ class AppChat(BaseModel):
     file_ids: list[str] = Field(default_factory=list, max_length=5)
 
 
+class ProjectCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    description: str = Field(default="", max_length=2000)
+
+
 class ApiKeyCreate(BaseModel):
     name: str = Field(default="Моё приложение", min_length=1, max_length=80)
 
@@ -97,9 +127,31 @@ class AppChatRename(BaseModel):
     title: str = Field(min_length=1, max_length=100)
 
 
+class AppProjectLink(BaseModel):
+    project_id: str | None = Field(default=None, max_length=64)
+
+
 class AppShare(BaseModel):
     title: str = Field(default="Диалог Max AI", max_length=180)
     messages: list[dict] = Field(min_length=1, max_length=40)
+
+
+class ProfileUpdate(BaseModel):
+    display_name: str = Field(default="", max_length=60)
+
+
+class PasswordResetRequest(BaseModel):
+    email: str = Field(min_length=3, max_length=254)
+
+
+class PasswordReset(BaseModel):
+    token: str = Field(min_length=20, max_length=200)
+    new_password: str = Field(min_length=10, max_length=128)
+
+
+class PasswordChange(BaseModel):
+    current_password: str = Field(min_length=1, max_length=128)
+    new_password: str = Field(min_length=10, max_length=128)
 
 
 class EmailVerify(BaseModel):
@@ -198,7 +250,7 @@ async def readiness():
         async with httpx.AsyncClient(timeout=5) as client:
             response = await client.get(config.MODEL_BASE_URL.rstrip("/") + "/models", headers=headers)
             response.raise_for_status()
-    except httpx.HTTPError:
+    except (httpx.HTTPError, OSError):
         raise HTTPException(status_code=503, detail="Inference service is not ready")
     return {"ok": True, "model_service": "ready", "models": model_registry.available_models()}
 
@@ -259,8 +311,84 @@ async def knowledge_upload(
 
 @app.post("/v1/knowledge/search")
 async def knowledge_search(body: KnowledgeSearch, authorization: str | None = Header(default=None)):
-    auth(authorization)
-    return {"results": store.search_knowledge(body.query, body.limit)}
+    auth(authorization, allow_account_keys=True)
+    return {"query": body.query, "results": store.search_knowledge(body.query, body.limit)}
+
+
+@app.get("/v1/knowledge/stats")
+async def knowledge_stats(authorization: str | None = Header(default=None)):
+    auth(authorization, allow_account_keys=True)
+    return store.knowledge_stats()
+
+
+@app.post("/v1/web/search")
+async def web_search_endpoint(body: WebSearchRequest, authorization: str | None = Header(default=None)):
+    auth(authorization, allow_account_keys=True)
+    try:
+        result = await web_search.search_web(body.query, body.limit)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except (httpx.HTTPError, OSError):
+        logger.exception("Web search provider failed")
+        raise HTTPException(status_code=502, detail="Web search provider is unavailable")
+    if result.get("error"):
+        raise HTTPException(status_code=503, detail=result["error"])
+    return result
+
+
+@app.post("/v1/web/research")
+async def web_research_endpoint(body: WebResearchRequest, authorization: str | None = Header(default=None)):
+    auth(authorization, allow_account_keys=True)
+    try:
+        result = await web_search.research_web(body.query, body.limit, body.pages)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except (httpx.HTTPError, OSError):
+        logger.exception("Deep web research failed")
+        raise HTTPException(status_code=502, detail="Web research provider or source pages are unavailable")
+    if result.get("error"):
+        raise HTTPException(status_code=503, detail=result["error"])
+    return result
+
+
+@app.post("/v1/web/open")
+async def web_open_endpoint(body: WebOpenRequest, authorization: str | None = Header(default=None)):
+    auth(authorization, allow_account_keys=True)
+    try:
+        result = await web_search.open_web_page(body.url)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except (httpx.HTTPError, OSError):
+        logger.exception("Public web page fetch failed")
+        raise HTTPException(status_code=502, detail="The public web page could not be fetched")
+    if result.get("error"):
+        raise HTTPException(status_code=422, detail=result["error"])
+    return result
+
+
+@app.post("/v1/knowledge/import-url")
+async def knowledge_import_url(body: KnowledgeImportURL, authorization: str | None = Header(default=None)):
+    owner_auth(authorization)
+    try:
+        page = await web_search.open_web_page(body.url)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except (httpx.HTTPError, OSError):
+        logger.exception("Knowledge URL import failed")
+        raise HTTPException(status_code=502, detail="The source page could not be fetched")
+    if page.get("error"):
+        raise HTTPException(status_code=422, detail=page["error"])
+    content = (page.get("content") or "").strip()
+    if len(content) < 80:
+        raise HTTPException(status_code=422, detail="The page contains too little readable text to index")
+    digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
+    title = body.title.strip() or page.get("title") or page["url"]
+    try:
+        document = store.add_knowledge_document(title, content, page["url"], content_hash=digest)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"ok": True, "document": document, "url": page["url"],
+            "extracted_characters": len(content), "truncated": page.get("truncated", False)}
 
 
 @app.delete("/v1/knowledge/documents/{doc_id}")
@@ -352,6 +480,44 @@ async def account_login(body: AuthLogin):
     return accounts.login(body.email, body.password)
 
 
+@app.post("/v1/auth/change-password")
+async def account_change_password(body: PasswordChange, authorization: str | None = Header(default=None)):
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Account session required")
+    user = accounts.verify_token(authorization[7:])
+    accounts.change_password(user["id"], body.current_password, body.new_password)
+    return {"ok": True, "message": "Пароль изменён. Для защиты аккаунта выйдите и войдите снова на других устройствах."}
+
+
+@app.patch("/v1/auth/profile")
+async def account_update_profile(body: ProfileUpdate, authorization: str | None = Header(default=None)):
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Account session required")
+    user = accounts.verify_token(authorization[7:])
+    return {"user": accounts.update_profile(user["id"], body.display_name)}
+
+
+@app.post("/v1/auth/password-reset/request")
+async def account_password_reset_request(body: PasswordResetRequest):
+    if not emailer.smtp_configured():
+        raise HTTPException(status_code=503, detail="Сброс пароля по email пока не настроен владельцем.")
+    raw = accounts.create_password_reset(body.email)
+    if raw:
+        link = config.APP_PUBLIC_URL + "/app/?reset=" + raw
+        try:
+            await asyncio.to_thread(emailer.send_password_reset, body.email.strip().lower(), link)
+        except Exception:
+            logger.exception("Password reset email delivery failed")
+            raise HTTPException(status_code=503, detail="Не удалось отправить письмо. Попробуйте позже.")
+    return {"ok": True, "message": "Если аккаунт существует, письмо со ссылкой для сброса отправлено."}
+
+
+@app.post("/v1/auth/password-reset/confirm")
+async def account_password_reset_confirm(body: PasswordReset):
+    accounts.reset_password(body.token, body.new_password)
+    return {"ok": True, "message": "Пароль обновлён. Теперь войдите с новым паролем."}
+
+
 @app.get("/v1/auth/me")
 async def account_me(authorization: str | None = Header(default=None)):
     if not authorization or not authorization.startswith("Bearer "):
@@ -366,6 +532,49 @@ async def account_models(authorization: str | None = Header(default=None)):
         raise HTTPException(status_code=401, detail="Account session required")
     accounts.verify_token(authorization[7:])
     return {"data": model_registry.available_models(), "default": "max-chat"}
+
+
+@app.get("/v1/app/projects")
+async def account_projects(authorization: str | None = Header(default=None)):
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Account session required")
+    user = accounts.verify_token(authorization[7:])
+    return {"projects": store.list_account_projects(user["id"])}
+
+
+@app.post("/v1/app/projects")
+async def account_project_create(body: ProjectCreate, authorization: str | None = Header(default=None)):
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Account session required")
+    user = accounts.verify_token(authorization[7:])
+    name = body.name.strip()
+    if not name:
+        raise HTTPException(status_code=422, detail="Название проекта обязательно")
+    return {"project": store.create_account_project(user["id"], name, body.description.strip())}
+
+
+@app.patch("/v1/app/projects/{project_id}")
+async def account_project_update(project_id: str, body: ProjectCreate, authorization: str | None = Header(default=None)):
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Account session required")
+    user = accounts.verify_token(authorization[7:])
+    name = body.name.strip()
+    if not name:
+        raise HTTPException(status_code=422, detail="Название проекта обязательно")
+    project = store.update_account_project(user["id"], project_id, name, body.description.strip())
+    if not project:
+        raise HTTPException(status_code=404, detail="Проект не найден")
+    return {"project": project}
+
+
+@app.delete("/v1/app/projects/{project_id}")
+async def account_project_delete(project_id: str, authorization: str | None = Header(default=None)):
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Account session required")
+    user = accounts.verify_token(authorization[7:])
+    if not store.delete_account_project(user["id"], project_id):
+        raise HTTPException(status_code=404, detail="Проект не найден")
+    return {"ok": True}
 
 
 @app.get("/v1/app/api-keys")
@@ -421,7 +630,7 @@ async def account_chat(body: AppChat, request: Request, authorization: str | Non
             total += len(snippet)
             parts.append(f"[Содержимое файла: {item['filename']}]\\n{snippet}")
         enriched_message += "\\n\\nПРИКРЕПЛЁННЫЕ ФАЙЛЫ (извлечённый текст):\\n" + "\\n\\n".join(parts)
-    inference = asyncio.create_task(engine.reply("max-app-" + body.chat_id, user["id"], enriched_message, profile["id"]))
+    inference = asyncio.create_task(engine.reply("max-app-" + body.chat_id, user["id"], enriched_message, profile["id"], account_knowledge=True))
 
     async def cancel_when_disconnected():
         while not inference.done():
@@ -447,6 +656,94 @@ async def account_chat(body: AppChat, request: Request, authorization: str | Non
         watcher.cancel()
 
 
+@app.get("/v1/app/knowledge")
+async def account_knowledge_list(authorization: str | None = Header(default=None)):
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Account session required")
+    user = accounts.verify_token(authorization[7:])
+    return {"documents": store.list_account_knowledge_documents(user["id"]),
+            "stats": store.account_knowledge_stats(user["id"])}
+
+
+@app.post("/v1/app/knowledge/documents")
+async def account_knowledge_add(body: KnowledgeDocument, authorization: str | None = Header(default=None)):
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Account session required")
+    user = accounts.verify_token(authorization[7:])
+    digest = hashlib.sha256(body.content.encode("utf-8")).hexdigest()
+    try:
+        item = store.add_account_knowledge_document(user["id"], body.title, body.content, body.source, content_hash=digest)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"ok": True, "document": item}
+
+
+@app.post("/v1/app/knowledge/upload")
+async def account_knowledge_upload(file: UploadFile = File(...), title: str = Form(default=""),
+                                   source: str = Form(default=""),
+                                   authorization: str | None = Header(default=None)):
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Account session required")
+    user = accounts.verify_token(authorization[7:])
+    filename = (file.filename or "document.txt").replace("\\\\", "/").split("/")[-1][:255]
+    raw = await file.read(knowledge.MAX_UPLOAD_BYTES + 1)
+    await file.close()
+    try:
+        extracted = knowledge.extract_text(filename, raw)
+    except (ValueError, ImportError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    digest = hashlib.sha256(raw).hexdigest()
+    try:
+        item = store.add_account_knowledge_document(user["id"], title.strip() or filename,
+                                                     extracted, source, filename, digest)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"ok": True, "document": item, "extracted_characters": len(extracted)}
+
+
+@app.post("/v1/app/knowledge/import-url")
+async def account_knowledge_import_url(body: KnowledgeImportURL,
+                                       authorization: str | None = Header(default=None)):
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Account session required")
+    user = accounts.verify_token(authorization[7:])
+    try:
+        page = await web_search.open_web_page(body.url)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except (httpx.HTTPError, OSError):
+        logger.exception("Account knowledge URL import failed")
+        raise HTTPException(status_code=502, detail="The source page could not be fetched")
+    if page.get("error"):
+        raise HTTPException(status_code=422, detail=page["error"])
+    content = (page.get("content") or "").strip()
+    if len(content) < 80:
+        raise HTTPException(status_code=422, detail="The page contains too little readable text to index")
+    digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
+    item = store.add_account_knowledge_document(user["id"], body.title.strip() or page.get("title") or page["url"],
+                                                content, page["url"], content_hash=digest)
+    return {"ok": True, "document": item, "url": page["url"],
+            "extracted_characters": len(content), "truncated": page.get("truncated", False)}
+
+
+@app.post("/v1/app/knowledge/search")
+async def account_knowledge_search(body: KnowledgeSearch, authorization: str | None = Header(default=None)):
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Account session required")
+    user = accounts.verify_token(authorization[7:])
+    return {"query": body.query, "results": store.search_account_knowledge(user["id"], body.query, body.limit)}
+
+
+@app.delete("/v1/app/knowledge/documents/{doc_id}")
+async def account_knowledge_delete(doc_id: str, authorization: str | None = Header(default=None)):
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Account session required")
+    user = accounts.verify_token(authorization[7:])
+    if not store.delete_account_knowledge_document(user["id"], doc_id):
+        raise HTTPException(status_code=404, detail="Knowledge document not found")
+    return {"ok": True, "deleted": doc_id}
+
+
 @app.get("/v1/app/chats")
 async def account_chats(authorization: str | None = Header(default=None)):
     if not authorization or not authorization.startswith("Bearer "):
@@ -456,6 +753,34 @@ async def account_chats(authorization: str | None = Header(default=None)):
     for item in items:
         item["title"] = store.get_app_chat_title(user["id"], item["id"], item["title"])
     return {"chats": items}
+
+
+@app.patch("/v1/app/chats/{chat_id}/project")
+async def account_set_chat_project(chat_id: str, body: AppProjectLink, authorization: str | None = Header(default=None)):
+    if not chat_id or len(chat_id) > 64 or not all(ch.isalnum() or ch in "_-" for ch in chat_id):
+        raise HTTPException(status_code=400, detail="Invalid chat ID")
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Account session required")
+    user = accounts.verify_token(authorization[7:])
+    project_id = store.set_app_chat_project(user["id"], chat_id, body.project_id)
+    if body.project_id is not None and project_id is None:
+        raise HTTPException(status_code=404, detail="Чат или проект не найден")
+    if body.project_id is None and project_id is None and not store.history("max-app-" + chat_id, user["id"]):
+        raise HTTPException(status_code=404, detail="Чат не найден")
+    return {"ok": True, "project_id": project_id}
+
+
+@app.patch("/v1/app/files/{file_id}/project")
+async def account_set_file_project(file_id: str, body: AppProjectLink, authorization: str | None = Header(default=None)):
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Account session required")
+    user = accounts.verify_token(authorization[7:])
+    project_id = store.set_app_file_project(user["id"], file_id, body.project_id)
+    if body.project_id is not None and project_id is None:
+        raise HTTPException(status_code=404, detail="Файл или проект не найден")
+    if body.project_id is None and project_id is None and not any(x["id"] == file_id for x in store.list_app_files(user["id"])):
+        raise HTTPException(status_code=404, detail="Файл не найден")
+    return {"ok": True, "project_id": project_id}
 
 
 @app.patch("/v1/app/chats/{chat_id}")
@@ -490,6 +815,24 @@ async def account_history(chat_id: str = "default", authorization: str | None = 
     if not chat_id or len(chat_id) > 64 or not all(ch.isalnum() or ch in "_-" for ch in chat_id):
         raise HTTPException(status_code=400, detail="Invalid chat ID")
     return {"messages": store.history("max-app-" + chat_id, user["id"])}
+
+
+@app.get("/v1/app/files")
+async def account_list_files(authorization: str | None = Header(default=None)):
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Account session required")
+    user = accounts.verify_token(authorization[7:])
+    return {"files": store.list_app_files(user["id"])}
+
+
+@app.delete("/v1/app/files/{file_id}")
+async def account_delete_file(file_id: str, authorization: str | None = Header(default=None)):
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Account session required")
+    user = accounts.verify_token(authorization[7:])
+    if not store.delete_app_file(file_id, user["id"]):
+        raise HTTPException(status_code=404, detail="Файл не найден")
+    return {"ok": True}
 
 
 @app.post("/v1/app/files")

@@ -15,12 +15,22 @@ def init_db():
             id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE COLLATE NOCASE,
             password_hash TEXT NOT NULL, password_salt TEXT NOT NULL,
             email_verified INTEGER NOT NULL DEFAULT 0,
+            token_version INTEGER NOT NULL DEFAULT 0,
+            display_name TEXT NOT NULL DEFAULT '',
             created_at TEXT DEFAULT CURRENT_TIMESTAMP
         )''')
         cols = {r["name"] for r in c.execute("PRAGMA table_info(accounts)").fetchall()}
         if "email_verified" not in cols:
             c.execute("ALTER TABLE accounts ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 0")
+        if "token_version" not in cols:
+            c.execute("ALTER TABLE accounts ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0")
+        if "display_name" not in cols:
+            c.execute("ALTER TABLE accounts ADD COLUMN display_name TEXT NOT NULL DEFAULT ''")
         c.execute('''CREATE TABLE IF NOT EXISTS email_verification_tokens (
+            token_hash TEXT PRIMARY KEY, account_id TEXT NOT NULL, expires_at INTEGER NOT NULL,
+            used_at INTEGER DEFAULT NULL
+        )''')
+        c.execute('''CREATE TABLE IF NOT EXISTS password_reset_tokens (
             token_hash TEXT PRIMARY KEY, account_id TEXT NOT NULL, expires_at INTEGER NOT NULL,
             used_at INTEGER DEFAULT NULL
         )''')
@@ -32,12 +42,26 @@ def init_db():
         c.execute('CREATE INDEX IF NOT EXISTS msg_idx ON messages(client,user,id)')
         c.execute('''CREATE TABLE IF NOT EXISTS app_api_keys (id TEXT PRIMARY KEY, account_id TEXT NOT NULL, name TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, prefix TEXT NOT NULL, created_at TEXT DEFAULT CURRENT_TIMESTAMP, revoked_at TEXT DEFAULT NULL)''')
         c.execute('CREATE INDEX IF NOT EXISTS app_api_keys_owner_idx ON app_api_keys(account_id,created_at)')
-        c.execute('''CREATE TABLE IF NOT EXISTS app_chat_titles (account_id TEXT NOT NULL, chat_id TEXT NOT NULL, title TEXT NOT NULL, updated_at TEXT DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(account_id,chat_id))''')
+        c.execute('''CREATE TABLE IF NOT EXISTS app_chat_titles (account_id TEXT NOT NULL, chat_id TEXT NOT NULL, title TEXT NOT NULL, project_id TEXT DEFAULT NULL, updated_at TEXT DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(account_id,chat_id))''')
+        chat_title_cols = {r["name"] for r in c.execute("PRAGMA table_info(app_chat_titles)").fetchall()}
+        if "project_id" not in chat_title_cols:
+            c.execute("ALTER TABLE app_chat_titles ADD COLUMN project_id TEXT DEFAULT NULL")
         c.execute('''CREATE TABLE IF NOT EXISTS app_files (
             id TEXT PRIMARY KEY, account_id TEXT NOT NULL, filename TEXT NOT NULL,
             mime_type TEXT DEFAULT '', extracted_text TEXT NOT NULL,
-            created_at TEXT DEFAULT CURRENT_TIMESTAMP
+            project_id TEXT DEFAULT NULL, created_at TEXT DEFAULT CURRENT_TIMESTAMP
         )''')
+        file_cols = {r["name"] for r in c.execute("PRAGMA table_info(app_files)").fetchall()}
+        if "project_id" not in file_cols:
+            c.execute("ALTER TABLE app_files ADD COLUMN project_id TEXT DEFAULT NULL")
+        c.execute("CREATE INDEX IF NOT EXISTS app_files_project_idx ON app_files(account_id,project_id)")
+        c.execute("CREATE INDEX IF NOT EXISTS app_chat_project_idx ON app_chat_titles(account_id,project_id)")
+        c.execute('''CREATE TABLE IF NOT EXISTS app_projects (
+            id TEXT PRIMARY KEY, account_id TEXT NOT NULL, name TEXT NOT NULL,
+            description TEXT NOT NULL DEFAULT '', created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+        )''')
+        c.execute('CREATE INDEX IF NOT EXISTS app_projects_owner_idx ON app_projects(account_id,updated_at)')
         c.execute('CREATE INDEX IF NOT EXISTS app_files_owner_idx ON app_files(account_id,created_at)')
         c.execute('''CREATE TABLE IF NOT EXISTS shared_items (
             slug TEXT PRIMARY KEY, account_id TEXT NOT NULL, title TEXT NOT NULL,
@@ -53,6 +77,17 @@ def init_db():
         )''')
         c.execute('''CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_fts USING fts5(
             chunk_text, doc_id UNINDEXED, title UNINDEXED, source UNINDEXED,
+            tokenize='unicode61'
+        )''')
+        c.execute('''CREATE TABLE IF NOT EXISTS account_knowledge_documents (
+            id TEXT PRIMARY KEY, account_id TEXT NOT NULL, title TEXT NOT NULL,
+            source TEXT DEFAULT '', filename TEXT DEFAULT '', content_hash TEXT NOT NULL,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP, chunk_count INTEGER DEFAULT 0
+        )''')
+        c.execute('CREATE UNIQUE INDEX IF NOT EXISTS account_knowledge_hash_idx ON account_knowledge_documents(account_id,content_hash)')
+        c.execute('CREATE INDEX IF NOT EXISTS account_knowledge_owner_idx ON account_knowledge_documents(account_id,created_at)')
+        c.execute('''CREATE VIRTUAL TABLE IF NOT EXISTS account_knowledge_fts USING fts5(
+            chunk_text, account_id UNINDEXED, doc_id UNINDEXED, title UNINDEXED, source UNINDEXED,
             tokenize='unicode61'
         )''')
         c.execute('''CREATE TABLE IF NOT EXISTS feedback (
@@ -86,12 +121,16 @@ def list_app_chats(account_id, limit=50):
         result = []
         for row in rows:
             client = row["client"]
+            chat_id = client.removeprefix("max-app-")
             first = c.execute("SELECT content FROM messages WHERE client=? AND user=? AND role='user' ORDER BY id LIMIT 1",
                               (client, account_id)).fetchone()
             last = c.execute("SELECT content FROM messages WHERE id=?", (row["last_id"],)).fetchone()
-            result.append({"id": client.removeprefix("max-app-"),
+            title_row = c.execute("SELECT project_id FROM app_chat_titles WHERE account_id=? AND chat_id=?",
+                                  (account_id, chat_id)).fetchone()
+            result.append({"id": chat_id,
                            "title": ((first["content"] if first else "Новый чат") or "Новый чат")[:60],
                            "preview": ((last["content"] if last else "") or "")[:120],
+                           "project_id": title_row["project_id"] if title_row else None,
                            "updated_id": row["last_id"]})
         return result
 
@@ -136,15 +175,29 @@ def add_knowledge_document(title, text, source='', filename='', content_hash='')
 
 
 def search_knowledge(query, limit=5):
-    terms = re.findall(r'[\w-]{2,}', query.lower(), flags=re.UNICODE)[:12]
+    """Rank knowledge chunks with FTS5 and return source-aware excerpts."""
+    terms = re.findall(r'[\w-]{2,}', str(query).lower(), flags=re.UNICODE)[:16]
     if not terms:
         return []
-    match = ' OR '.join('"' + term.replace('"','') + '"' for term in terms)
+    match = ' OR '.join('"' + term.replace('"', '""') + '"' for term in terms)
+    bounded_limit = max(1, min(int(limit), 10))
     with connect() as c:
-        rows = c.execute('''SELECT doc_id,title,source,chunk_text,bm25(knowledge_fts) AS score
+        rows = c.execute('''SELECT doc_id,title,source,chunk_text,
+                                   snippet(knowledge_fts,0,'[',']',' … ',32) AS excerpt,
+                                   bm25(knowledge_fts) AS score
                             FROM knowledge_fts WHERE knowledge_fts MATCH ?
-                            ORDER BY score LIMIT ?''',(match,max(1,min(int(limit),10)))).fetchall()
+                            ORDER BY score LIMIT ?''', (match, bounded_limit)).fetchall()
     return [dict(r) for r in rows]
+
+
+def knowledge_stats():
+    with connect() as c:
+        row = c.execute('''SELECT COUNT(*) AS documents,
+                                  COALESCE(SUM(chunk_count),0) AS chunks
+                           FROM knowledge_documents''').fetchone()
+        fts = c.execute('SELECT COUNT(*) AS indexed_chunks FROM knowledge_fts').fetchone()
+    return {"documents": int(row["documents"]), "chunks": int(row["chunks"]),
+            "indexed_chunks": int(fts["indexed_chunks"])}
 
 
 def list_knowledge_documents(limit=100):
@@ -160,6 +213,70 @@ def delete_knowledge_document(doc_id):
         cur = c.execute('DELETE FROM knowledge_documents WHERE id=?',(doc_id,))
         return cur.rowcount > 0
 
+
+
+
+def add_account_knowledge_document(account_id, title, text, source='', filename='', content_hash=''):
+    """Add a private knowledge document belonging to one authenticated account."""
+    from .knowledge import split_chunks
+    chunks = split_chunks(text)
+    if not chunks:
+        raise ValueError("Document contains no indexable text")
+    digest = content_hash or __import__("hashlib").sha256(text.encode("utf-8")).hexdigest()
+    with connect() as c:
+        existing = c.execute("SELECT id,title,source,filename,chunk_count FROM account_knowledge_documents WHERE account_id=? AND content_hash=?",
+                              (account_id, digest)).fetchone()
+        if existing:
+            return {"id": existing["id"], "title": existing["title"], "source": existing["source"],
+                    "filename": existing["filename"], "chunks": existing["chunk_count"], "duplicate": True}
+        doc_id = str(uuid.uuid4())
+        c.execute("INSERT INTO account_knowledge_documents(id,account_id,title,source,filename,content_hash,chunk_count) VALUES(?,?,?,?,?,?,?)",
+                  (doc_id, account_id, title[:300], source[:2000], filename[:255], digest, len(chunks)))
+        c.executemany("INSERT INTO account_knowledge_fts(chunk_text,account_id,doc_id,title,source) VALUES(?,?,?,?,?)",
+                      [(part, account_id, doc_id, title[:300], source[:2000]) for part in chunks])
+    return {"id": doc_id, "title": title[:300], "source": source, "filename": filename,
+            "chunks": len(chunks), "duplicate": False}
+
+
+def search_account_knowledge(account_id, query, limit=4):
+    terms = re.findall(r'[\w-]{2,}', str(query).lower(), flags=re.UNICODE)[:16]
+    if not terms:
+        return []
+    match = ' OR '.join('"' + term.replace('"', '""') + '"' for term in terms)
+    with connect() as c:
+        rows = c.execute('''SELECT doc_id,title,source,chunk_text,
+                                   snippet(account_knowledge_fts,0,'[',']',' … ',32) AS excerpt,
+                                   bm25(account_knowledge_fts) AS score
+                            FROM account_knowledge_fts
+                            WHERE account_knowledge_fts MATCH ? AND account_id=?
+                            ORDER BY score LIMIT ?''',
+                         (match, account_id, max(1, min(int(limit), 8)))).fetchall()
+    return [dict(row) for row in rows]
+
+
+def list_account_knowledge_documents(account_id, limit=100):
+    with connect() as c:
+        rows = c.execute("SELECT id,title,source,filename,created_at,chunk_count FROM account_knowledge_documents WHERE account_id=? ORDER BY created_at DESC LIMIT ?",
+                         (account_id, max(1, min(int(limit), 200)))).fetchall()
+    return [dict(row) for row in rows]
+
+
+def account_knowledge_stats(account_id):
+    with connect() as c:
+        row = c.execute("SELECT COUNT(*) AS documents,COALESCE(SUM(chunk_count),0) AS chunks FROM account_knowledge_documents WHERE account_id=?",
+                        (account_id,)).fetchone()
+    return {"documents": int(row["documents"]), "chunks": int(row["chunks"])}
+
+
+def delete_account_knowledge_document(account_id, doc_id):
+    with connect() as c:
+        row = c.execute("SELECT id FROM account_knowledge_documents WHERE account_id=? AND id=?",
+                        (account_id, doc_id)).fetchone()
+        if not row:
+            return False
+        c.execute("DELETE FROM account_knowledge_fts WHERE account_id=? AND doc_id=?", (account_id, doc_id))
+        c.execute("DELETE FROM account_knowledge_documents WHERE account_id=? AND id=?", (account_id, doc_id))
+        return True
 
 
 def save_feedback(client, user, rating, comment=''):
@@ -306,3 +423,92 @@ def is_account_api_key_valid(key_hash):
     with connect() as c:
         row = c.execute("SELECT 1 FROM app_api_keys WHERE key_hash=? AND revoked_at IS NULL", (key_hash,)).fetchone()
     return bool(row)
+
+
+
+def list_account_projects(account_id: str):
+    with connect() as c:
+        rows = c.execute("SELECT id,name,description,created_at,updated_at FROM app_projects WHERE account_id=? ORDER BY updated_at DESC",
+                         (account_id,)).fetchall()
+    return [dict(row) for row in rows]
+
+
+def create_account_project(account_id: str, name: str, description: str = ""):
+    project_id = str(uuid.uuid4())
+    with connect() as c:
+        c.execute("INSERT INTO app_projects(id,account_id,name,description) VALUES(?,?,?,?)",
+                  (project_id, account_id, name, description))
+        row = c.execute("SELECT id,name,description,created_at,updated_at FROM app_projects WHERE id=? AND account_id=?",
+                        (project_id, account_id)).fetchone()
+    return dict(row)
+
+
+def update_account_project(account_id: str, project_id: str, name: str, description: str = ""):
+    with connect() as c:
+        cur = c.execute("UPDATE app_projects SET name=?,description=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND account_id=?",
+                        (name, description, project_id, account_id))
+        if not cur.rowcount:
+            return None
+        row = c.execute("SELECT id,name,description,created_at,updated_at FROM app_projects WHERE id=? AND account_id=?",
+                        (project_id, account_id)).fetchone()
+    return dict(row)
+
+
+def delete_account_project(account_id: str, project_id: str) -> bool:
+    with connect() as c:
+        c.execute("UPDATE app_chat_titles SET project_id=NULL WHERE account_id=? AND project_id=?", (account_id, project_id))
+        c.execute("UPDATE app_files SET project_id=NULL WHERE account_id=? AND project_id=?", (account_id, project_id))
+        cur = c.execute("DELETE FROM app_projects WHERE id=? AND account_id=?", (project_id, account_id))
+    return bool(cur.rowcount)
+
+
+def set_app_chat_project(account_id: str, chat_id: str, project_id: str | None):
+    with connect() as c:
+        exists = c.execute("SELECT 1 FROM messages WHERE client=? AND user=? LIMIT 1",
+                           ("max-app-" + chat_id, account_id)).fetchone()
+        if not exists:
+            return None
+        if project_id is not None:
+            project = c.execute("SELECT 1 FROM app_projects WHERE id=? AND account_id=?",
+                                (project_id, account_id)).fetchone()
+            if not project:
+                return None
+        first = c.execute("SELECT content FROM messages WHERE client=? AND user=? AND role='user' ORDER BY id LIMIT 1",
+                           ("max-app-" + chat_id, account_id)).fetchone()
+        fallback_title = ((first["content"] if first else "Новый чат") or "Новый чат")[:60]
+        c.execute("""INSERT INTO app_chat_titles(account_id,chat_id,title,project_id)
+                     VALUES(?,?,?,?) ON CONFLICT(account_id,chat_id) DO UPDATE SET
+                     project_id=excluded.project_id,updated_at=CURRENT_TIMESTAMP""",
+                  (account_id, chat_id, fallback_title, project_id))
+        row = c.execute("SELECT project_id FROM app_chat_titles WHERE account_id=? AND chat_id=?",
+                        (account_id, chat_id)).fetchone()
+    return row["project_id"]
+
+
+def set_app_file_project(account_id: str, file_id: str, project_id: str | None):
+    with connect() as c:
+        if project_id is not None:
+            project = c.execute("SELECT 1 FROM app_projects WHERE id=? AND account_id=?",
+                                (project_id, account_id)).fetchone()
+            if not project:
+                return None
+        cur = c.execute("UPDATE app_files SET project_id=? WHERE id=? AND account_id=?",
+                        (project_id, file_id, account_id))
+        if not cur.rowcount:
+            return None
+        row = c.execute("SELECT project_id FROM app_files WHERE id=? AND account_id=?",
+                        (file_id, account_id)).fetchone()
+    return row["project_id"]
+
+
+def list_app_files(account_id: str):
+    with connect() as c:
+        rows = c.execute("SELECT id,filename,mime_type,LENGTH(extracted_text) AS characters,project_id,created_at FROM app_files WHERE account_id=? ORDER BY created_at DESC",
+                         (account_id,)).fetchall()
+    return [dict(row) for row in rows]
+
+
+def delete_app_file(file_id: str, account_id: str) -> bool:
+    with connect() as c:
+        cur = c.execute("DELETE FROM app_files WHERE id=? AND account_id=?", (file_id, account_id))
+    return bool(cur.rowcount)

@@ -39,6 +39,6 @@ SMTP_USER = os.getenv("SMTP_USER", "").strip()
 SMTP_PASSWORD = os.getenv("SMTP_PASSWORD", "")
 SMTP_FROM = os.getenv("SMTP_FROM", "").strip()
 APP_PUBLIC_URL = os.getenv("APP_PUBLIC_URL", "https://max-ai-api-production.up.railway.app").rstrip("/")
-MODEL_TIMEOUT = float(os.getenv("MODEL_TIMEOUT", "90"))
+MODEL_TIMEOUT = float(os.getenv("MODEL_TIMEOUT", "240"))
 
 MAX_INTEGRATION_API_KEYS = [x.strip() for x in os.getenv("MAX_INTEGRATION_API_KEYS", "").split(",") if x.strip()]
