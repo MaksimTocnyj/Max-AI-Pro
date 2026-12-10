@@ -112,6 +112,11 @@ class AppChat(BaseModel):
     file_ids: list[str] = Field(default_factory=list, max_length=5)
 
 
+class ProjectCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    description: str = Field(default="", max_length=2000)
+
+
 class ApiKeyCreate(BaseModel):
     name: str = Field(default="Моё приложение", min_length=1, max_length=80)
 
@@ -521,6 +526,49 @@ async def account_models(authorization: str | None = Header(default=None)):
         raise HTTPException(status_code=401, detail="Account session required")
     accounts.verify_token(authorization[7:])
     return {"data": model_registry.available_models(), "default": "max-chat"}
+
+
+@app.get("/v1/app/projects")
+async def account_projects(authorization: str | None = Header(default=None)):
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Account session required")
+    user = accounts.verify_token(authorization[7:])
+    return {"projects": store.list_account_projects(user["id"])}
+
+
+@app.post("/v1/app/projects")
+async def account_project_create(body: ProjectCreate, authorization: str | None = Header(default=None)):
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Account session required")
+    user = accounts.verify_token(authorization[7:])
+    name = body.name.strip()
+    if not name:
+        raise HTTPException(status_code=422, detail="Название проекта обязательно")
+    return {"project": store.create_account_project(user["id"], name, body.description.strip())}
+
+
+@app.patch("/v1/app/projects/{project_id}")
+async def account_project_update(project_id: str, body: ProjectCreate, authorization: str | None = Header(default=None)):
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Account session required")
+    user = accounts.verify_token(authorization[7:])
+    name = body.name.strip()
+    if not name:
+        raise HTTPException(status_code=422, detail="Название проекта обязательно")
+    project = store.update_account_project(user["id"], project_id, name, body.description.strip())
+    if not project:
+        raise HTTPException(status_code=404, detail="Проект не найден")
+    return {"project": project}
+
+
+@app.delete("/v1/app/projects/{project_id}")
+async def account_project_delete(project_id: str, authorization: str | None = Header(default=None)):
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Account session required")
+    user = accounts.verify_token(authorization[7:])
+    if not store.delete_account_project(user["id"], project_id):
+        raise HTTPException(status_code=404, detail="Проект не найден")
+    return {"ok": True}
 
 
 @app.get("/v1/app/api-keys")
