@@ -138,7 +138,8 @@ def auth(value: str | None, allow_account_keys: bool = False) -> None:
     if not value or not value.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="Invalid API key")
     supplied = value[7:]
-    allowed_keys = config.MAX_API_KEYS + getattr(config, "MAX_INTEGRATION_API_KEYS", [])
+    allowed_keys = (config.MAX_API_KEYS + getattr(config, "MAX_INTEGRATION_API_KEYS", [])
+                    + ([config.MAX_AI_BLOGGER_API_KEY] if config.MAX_AI_BLOGGER_API_KEY else []))
     if any(hmac.compare_digest(supplied, key) for key in allowed_keys):
         return
     digest = hashlib.sha256(supplied.encode("utf-8")).hexdigest()
@@ -764,6 +765,7 @@ async def chat(body: Chat, authorization: str | None = Header(default=None)):
                          "finish_reason": "stop"}]}
 
 
+@app.post("/v1/chat/completions")
 @app.post("/v1/openai/chat/completions")
 async def openai_compatible_chat(body: OpenAIChat, authorization: str | None = Header(default=None)):
     """OpenAI Chat Completions-compatible adapter for trusted first-party integrations."""
