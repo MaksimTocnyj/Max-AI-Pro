@@ -23,7 +23,7 @@ async def lifespan(app):
     yield
 
 
-app = FastAPI(title="Max AI Platform API", version="1.5.0", lifespan=lifespan)
+app = FastAPI(title="Max AI Platform API", version="1.6.0", lifespan=lifespan)
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_credentials=False, allow_methods=["GET", "POST", "DELETE", "OPTIONS"], allow_headers=["Authorization", "Content-Type"])
 
 
@@ -277,6 +277,13 @@ async def learning_approve(proposal_id: str, authorization: str | None = Header(
     if proposal is None:
         raise HTTPException(status_code=404, detail="Pending proposal not found")
     return {"ok": True, "status": "approved", "active_prompt_override": proposal}
+
+
+@app.post("/v1/learning/prompt/reset")
+async def learning_prompt_reset(authorization: str | None = Header(default=None)):
+    admin_auth(authorization)
+    store.set_setting("global", "system", "system_prompt_override", "")
+    return {"ok": True, "status": "reset"}
 
 
 @app.post("/v1/chat/completions")
