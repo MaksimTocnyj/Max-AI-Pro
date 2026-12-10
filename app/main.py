@@ -86,6 +86,10 @@ class EmailVerify(BaseModel):
     token: str = Field(min_length=20, max_length=200)
 
 
+class EmailResend(BaseModel):
+    email: str = Field(min_length=3, max_length=254)
+
+
 class AppFeedback(BaseModel):
     rating: int = Field(ge=1, le=5)
     comment: str = Field(default="", max_length=2000)
@@ -312,6 +316,21 @@ async def account_register(body: AuthRegister):
 @app.post("/v1/auth/verify")
 async def account_verify(body: EmailVerify):
     return accounts.verify_email(body.token)
+
+
+@app.post("/v1/auth/resend-verification")
+async def account_resend_verification(body: EmailResend):
+    if not emailer.smtp_configured():
+        raise HTTPException(status_code=503, detail="Отправка почты пока не настроена владельцем.")
+    raw = accounts.resend_verification(body.email)
+    if raw:
+        link = config.APP_PUBLIC_URL + "/app/?verify=" + raw
+        try:
+            await asyncio.to_thread(emailer.send_verification, body.email.strip().lower(), link)
+        except Exception:
+            logger.exception("Verification resend failed")
+            raise HTTPException(status_code=503, detail="Не удалось отправить письмо. Попробуйте позже.")
+    return {"ok": True, "message": "Если аккаунт существует и не подтверждён, письмо отправлено."}
 
 
 @app.post("/v1/auth/login")
