@@ -41,9 +41,9 @@ def verify_token(token: str) -> dict:
             raise ValueError("expired")
         with store.connect() as c:
             row = c.execute("SELECT email,email_verified FROM accounts WHERE id=?", (str(data["sub"]),)).fetchone()
-        if not row or not row["email_verified"] or row["email"].lower() != str(data["email"]).lower():
-            raise ValueError("account not verified or inactive")
-        return {"id": str(data["sub"]), "email": row["email"], "email_verified": True}
+        if not row or row["email"].lower() != str(data["email"]).lower():
+            raise ValueError("account not found or inactive")
+        return {"id": str(data["sub"]), "email": row["email"], "email_verified": bool(row["email_verified"])}
     except Exception:
         raise HTTPException(status_code=401, detail="Invalid, expired, or unverified account session")
 
@@ -85,6 +85,12 @@ def resend_verification(email: str):
         c.execute("INSERT INTO email_verification_tokens(token_hash,account_id,expires_at) VALUES(?,?,?)",
                   (digest, row["id"], int(time.time()) + 86400))
     return raw
+
+
+def issue_session(account_id: str, email: str) -> dict:
+    return {"access_token": _issue_token(account_id, email), "token_type": "bearer",
+            "expires_in": config.AUTH_TOKEN_TTL_SECONDS,
+            "user": {"id": account_id, "email": email, "email_verified": False}}
 
 
 def verify_email(raw_token: str) -> dict:
@@ -130,8 +136,6 @@ def login(email: str, password: str) -> dict:
             c.commit()
             raise HTTPException(status_code=401, detail="Неверная почта или пароль")
         c.execute("DELETE FROM auth_attempts WHERE email=?", (email,))
-    if not row["email_verified"]:
-        raise HTTPException(status_code=403, detail="Сначала подтвердите email по ссылке из письма Max AI.")
     return {"access_token": _issue_token(row["id"], row["email"]), "token_type": "bearer",
             "expires_in": config.AUTH_TOKEN_TTL_SECONDS,
             "user": {"id": row["id"], "email": row["email"], "email_verified": True}}
