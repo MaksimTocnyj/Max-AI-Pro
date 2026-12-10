@@ -43,7 +43,8 @@ def available_models():
         "description": p["description"],
         "owned_by": "max-ai",
         "backend_model": overrides.get(p["id"], config.MODEL_NAME),
-        "backend_configured": p["id"] in overrides,
+        "backend_configured": bool(config.MODEL_BASE_URL),
+        "profile_override_configured": p["id"] in overrides,
     } for p in _PROFILES]
 
 
@@ -53,6 +54,7 @@ def get_model(model_id=None):
         if p["id"] == chosen:
             result = dict(p)
             result["model"] = _model_overrides().get(p["id"], config.MODEL_NAME)
-            result["backend_configured"] = p["id"] in _model_overrides()
+            result["backend_configured"] = bool(config.MODEL_BASE_URL)
+            result["profile_override_configured"] = p["id"] in _model_overrides()
             return result
     raise KeyError(chosen)
