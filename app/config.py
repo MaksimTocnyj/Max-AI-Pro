@@ -19,3 +19,5 @@ MEDIA_API_KEY = os.getenv("MEDIA_API_KEY", "")
 VK_APP_ID = os.getenv('VK_APP_ID', '').strip()
 VK_APP_SECRET = os.getenv('VK_APP_SECRET', '').strip()
 VK_LAUNCH_TTL_SECONDS = int(os.getenv('VK_LAUNCH_TTL_SECONDS', '900'))
+
+MAX_OUTPUT_TOKENS = int(os.getenv('MAX_OUTPUT_TOKENS', '1024'))
