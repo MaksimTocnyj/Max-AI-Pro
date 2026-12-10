@@ -1,32 +1,92 @@
-import sqlite3, os
+import sqlite3, os, re, uuid
 from . import config
 
+
 def connect():
-    os.makedirs(os.path.dirname(config.DATABASE_PATH) or '.',exist_ok=True)
-    return sqlite3.connect(config.DATABASE_PATH)
+    os.makedirs(os.path.dirname(config.DATABASE_PATH) or '.', exist_ok=True)
+    c = sqlite3.connect(config.DATABASE_PATH)
+    c.row_factory = sqlite3.Row
+    return c
+
 
 def init_db():
     with connect() as c:
         c.execute('CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY, client TEXT, user TEXT, role TEXT, content TEXT)')
         c.execute('CREATE INDEX IF NOT EXISTS msg_idx ON messages(client,user,id)')
         c.execute('CREATE TABLE IF NOT EXISTS user_settings (client TEXT, user TEXT, key TEXT, value TEXT, PRIMARY KEY(client,user,key))')
+        c.execute('''CREATE TABLE IF NOT EXISTS knowledge_documents (
+            id TEXT PRIMARY KEY, title TEXT NOT NULL, source TEXT DEFAULT '',
+            filename TEXT DEFAULT '', content_hash TEXT NOT NULL, created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT DEFAULT CURRENT_TIMESTAMP, chunk_count INTEGER DEFAULT 0
+        )''')
+        c.execute('''CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_fts USING fts5(
+            chunk_text, doc_id UNINDEXED, title UNINDEXED, source UNINDEXED,
+            tokenize='unicode61'
+        )''')
 
-def history(client,user):
+
+def history(client, user):
     with connect() as c:
-        rows=c.execute('SELECT role,content FROM messages WHERE client=? AND user=? ORDER BY id DESC LIMIT ?', (client,user,config.MAX_HISTORY)).fetchall()
-    return [{'role':r,'content':t} for r,t in reversed(rows)]
+        rows = c.execute('SELECT role,content FROM messages WHERE client=? AND user=? ORDER BY id DESC LIMIT ?', (client,user,config.MAX_HISTORY)).fetchall()
+    return [{'role':r['role'],'content':r['content']} for r in reversed(rows)]
 
-def save(client,user,role,content):
-    with connect() as c: c.execute('INSERT INTO messages(client,user,role,content) VALUES(?,?,?,?)',(client,user,role,content))
 
-def clear(client,user):
-    with connect() as c: c.execute('DELETE FROM messages WHERE client=? AND user=?',(client,user))
-
-def get_setting(client,user,key,default=None):
+def save(client, user, role, content):
     with connect() as c:
-        row=c.execute('SELECT value FROM user_settings WHERE client=? AND user=? AND key=?',(client,user,key)).fetchone()
-    return row[0] if row else default
+        c.execute('INSERT INTO messages(client,user,role,content) VALUES(?,?,?,?)',(client,user,role,content))
 
-def set_setting(client,user,key,value):
+
+def clear(client, user):
+    with connect() as c:
+        c.execute('DELETE FROM messages WHERE client=? AND user=?',(client,user))
+
+
+def get_setting(client, user, key, default=None):
+    with connect() as c:
+        row = c.execute('SELECT value FROM user_settings WHERE client=? AND user=? AND key=?',(client,user,key)).fetchone()
+    return row['value'] if row else default
+
+
+def set_setting(client, user, key, value):
     with connect() as c:
         c.execute('INSERT INTO user_settings(client,user,key,value) VALUES(?,?,?,?) ON CONFLICT(client,user,key) DO UPDATE SET value=excluded.value',(client,user,key,str(value)))
+
+
+def add_knowledge_document(title, text, source='', filename='', content_hash=''):
+    from .knowledge import split_chunks
+    chunks = split_chunks(text)
+    if not chunks:
+        raise ValueError('Document contains no indexable text')
+    doc_id = str(uuid.uuid4())
+    with connect() as c:
+        c.execute('INSERT INTO knowledge_documents(id,title,source,filename,content_hash,chunk_count) VALUES(?,?,?,?,?,?)',
+                  (doc_id, title[:300], source[:2000], filename[:255], content_hash, len(chunks)))
+        c.executemany('INSERT INTO knowledge_fts(chunk_text,doc_id,title,source) VALUES(?,?,?,?)',
+                      [(part, doc_id, title[:300], source[:2000]) for part in chunks])
+    return {'id':doc_id,'title':title[:300],'source':source,'filename':filename,'chunks':len(chunks)}
+
+
+def search_knowledge(query, limit=5):
+    terms = re.findall(r'[\\w-]{2,}', query.lower(), flags=re.UNICODE)[:12]
+    if not terms:
+        return []
+    match = ' OR '.join('"' + term.replace('"','') + '"' for term in terms)
+    with connect() as c:
+        rows = c.execute('''SELECT doc_id,title,source,chunk_text,bm25(knowledge_fts) AS score
+                            FROM knowledge_fts WHERE knowledge_fts MATCH ?
+                            ORDER BY score LIMIT ?''',(match,max(1,min(int(limit),10)))).fetchall()
+    return [dict(r) for r in rows]
+
+
+def list_knowledge_documents(limit=100):
+    with connect() as c:
+        rows = c.execute('SELECT id,title,source,filename,created_at,updated_at,chunk_count FROM knowledge_documents ORDER BY updated_at DESC LIMIT ?',
+                         (max(1,min(int(limit),500)),)).fetchall()
+    return [dict(r) for r in rows]
+
+
+def delete_knowledge_document(doc_id):
+    with connect() as c:
+        c.execute('DELETE FROM knowledge_fts WHERE doc_id=?',(doc_id,))
+        cur = c.execute('DELETE FROM knowledge_documents WHERE id=?',(doc_id,))
+        return cur.rowcount > 0
