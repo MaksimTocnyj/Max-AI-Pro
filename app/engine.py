@@ -71,7 +71,7 @@ async def reply(client_id, user_id, message, model_id=None, external_history=Non
     knowledge_context = _knowledge_context(message)
     prompt_override = store.get_setting("global", "system", "system_prompt_override", "") or ""
     system = (
-        config.SYSTEM_PROMPT + "\n" + prompt_override + "\n" + profile["system_prompt"] + knowledge_context
+        config.SYSTEM_PROMPT + "\n" + prompt_override + "\n" + profile["system_prompt"] + ("\n\n" + extra_system if extra_system else "") + knowledge_context
         + "\n\nТЫ — MAX AI. Общайся естественно, как современный разговорный ИИ: "
           "сначала пойми намерение, затем дай прямой и содержательный ответ. Не повторяй приветствие "
           "без причины, не пересказывай вопрос, не используй шаблонные фразы и не выдумывай действия. "
