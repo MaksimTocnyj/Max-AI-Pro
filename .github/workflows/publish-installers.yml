@@ -1,11 +1,12 @@
 name: Publish Max AI installers
 on:
+  push:
+    branches: [main]
+    paths:
+      - "desktop-app/**"
+      - "mobile-app/package.json"
+      - ".github/workflows/publish-installers.yml"
   workflow_dispatch:
-    inputs:
-      version:
-        description: "Release version, for example 1.0.0"
-        required: true
-        default: "1.0.0"
 permissions:
   contents: write
   actions: read
@@ -29,6 +30,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      - id: version
+        run: node -e "console.log('version=' + require('./desktop-app/package.json').version)" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-node@v4
         with:
           node-version: 20
@@ -70,7 +73,7 @@ jobs:
         run: ./gradlew assembleDebug
       - name: Rename APK
         shell: bash
-        run: mkdir -p release-android && cp mobile-app/android/app/build/outputs/apk/debug/app-debug.apk release-android/Max-AI-Android-${{ inputs.version }}.apk
+        run: mkdir -p release-android && cp mobile-app/android/app/build/outputs/apk/debug/app-debug.apk release-android/Max-AI-Android-${{ steps.version.outputs.version }}.apk
       - uses: actions/upload-artifact@v4
         with:
           name: max-ai-android
@@ -87,8 +90,8 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v${{ inputs.version }}
-          name: Max AI v${{ inputs.version }}
+          tag_name: v${{ needs.build-desktop.outputs.version }}
+          name: Max AI v${{ needs.build-desktop.outputs.version }}
           target_commitish: main
           generate_release_notes: true
           files: release-assets/*
