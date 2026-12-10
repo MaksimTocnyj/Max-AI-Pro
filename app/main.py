@@ -125,6 +125,11 @@ class AppShare(BaseModel):
     messages: list[dict] = Field(min_length=1, max_length=40)
 
 
+class PasswordChange(BaseModel):
+    current_password: str = Field(min_length=1, max_length=128)
+    new_password: str = Field(min_length=10, max_length=128)
+
+
 class EmailVerify(BaseModel):
     token: str = Field(min_length=20, max_length=200)
 
@@ -449,6 +454,15 @@ async def account_resend_verification(body: EmailResend):
 @app.post("/v1/auth/login")
 async def account_login(body: AuthLogin):
     return accounts.login(body.email, body.password)
+
+
+@app.post("/v1/auth/change-password")
+async def account_change_password(body: PasswordChange, authorization: str | None = Header(default=None)):
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Account session required")
+    user = accounts.verify_token(authorization[7:])
+    accounts.change_password(user["id"], body.current_password, body.new_password)
+    return {"ok": True, "message": "Пароль изменён. Для защиты аккаунта выйдите и войдите снова на других устройствах."}
 
 
 @app.get("/v1/auth/me")
