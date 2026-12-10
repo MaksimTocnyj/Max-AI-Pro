@@ -80,6 +80,7 @@ class AuthLogin(BaseModel):
 class AppChat(BaseModel):
     message: str = Field(min_length=1, max_length=12000)
     model: str | None = Field(default=None, max_length=100)
+    chat_id: str = Field(default="default", min_length=1, max_length=64, pattern=r"^[a-zA-Z0-9_-]+$")
 
 
 class EmailVerify(BaseModel):
@@ -363,7 +364,7 @@ async def account_chat(body: AppChat, request: Request, authorization: str | Non
         profile = model_registry.get_model(body.model)
     except KeyError:
         raise HTTPException(status_code=404, detail="Неизвестная модель. Обновите список моделей.")
-    inference = asyncio.create_task(engine.reply("max-app", user["id"], body.message, profile["id"]))
+    inference = asyncio.create_task(engine.reply("max-app-" + body.chat_id, user["id"], body.message, profile["id"]))
 
     async def cancel_when_disconnected():
         while not inference.done():
@@ -387,6 +388,16 @@ async def account_chat(body: AppChat, request: Request, authorization: str | Non
         raise HTTPException(status_code=502, detail="Ошибка модели. Попробуйте другую модель или повторите запрос.")
     finally:
         watcher.cancel()
+
+
+@app.get("/v1/app/history")
+async def account_history(chat_id: str = "default", authorization: str | None = Header(default=None)):
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Account session required")
+    user = accounts.verify_token(authorization[7:])
+    if not chat_id or len(chat_id) > 64 or not all(ch.isalnum() or ch in "_-" for ch in chat_id):
+        raise HTTPException(status_code=400, detail="Invalid chat ID")
+    return {"messages": store.history("max-app-" + chat_id, user["id"])}
 
 
 @app.post("/v1/app/feedback")
