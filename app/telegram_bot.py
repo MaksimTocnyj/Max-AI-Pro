@@ -177,7 +177,11 @@ async def admin(update:Update,context:ContextTypes.DEFAULT_TYPE):
     if not is_owner(update):
         await update.message.reply_text('Команда доступна только владельцу.')
         return
-    await update.message.reply_text('Панель владельца Max AI\nПубличный профиль: '+config.OWNER_VK_PROFILE_URL+'\nПолный кабинет доступен через кнопку «🚀 Открыть Max AI».', reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton('Открыть профиль VK', url=config.OWNER_VK_PROFILE_URL)]]))
+    keyboard = InlineKeyboardMarkup([[InlineKeyboardButton('Открыть профиль VK', url=config.OWNER_VK_PROFILE_URL)]])
+    await update.message.reply_text(
+        'Панель владельца Max AI\\nПубличный профиль: '+config.OWNER_VK_PROFILE_URL+'\\nПолный кабинет и циклы улучшения — кнопка «🚀 Открыть Max AI».',
+        reply_markup=keyboard
+    )
 
 def main():
     store.init_db()
