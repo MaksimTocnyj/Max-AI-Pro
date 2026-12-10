@@ -11,3 +11,5 @@ DATABASE_PATH = os.getenv("DATABASE_PATH", "/data/max_ai.sqlite3")
 SYSTEM_PROMPT = os.getenv("SYSTEM_PROMPT", "Ты — Max AI. Отвечай полезно и честно.")
 MAX_HISTORY = int(os.getenv("MAX_HISTORY", "20"))
 MCP_SERVERS_JSON = os.getenv("MCP_SERVERS_JSON", "[]")
+# Optional mapping: {"max-chat":"qwen2.5:7b","max-code":"qwen2.5-coder:7b",...}
+MAX_MODELS_JSON = os.getenv("MAX_MODELS_JSON", "{}")
