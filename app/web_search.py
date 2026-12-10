@@ -27,7 +27,7 @@ class _TextExtractor(HTMLParser):
                 self.parts.append(text)
 
 
-async def _public_url(url: str) -> str:
+async def _public_url(url: str, allow_configured_search_host: bool = False) -> str:
     parsed = urlparse(url)
     if parsed.scheme not in {"http", "https"} or not parsed.hostname:
         raise ValueError("Only HTTP(S) pages are allowed")
@@ -36,6 +36,14 @@ async def _public_url(url: str) -> str:
     host = parsed.hostname.rstrip(".").lower()
     if host in {"localhost", "metadata.google.internal"} or host.endswith(".localhost") or host.endswith(".local"):
         raise ValueError("Local and metadata hosts are blocked")
+    trusted_internal = False
+    if allow_configured_search_host and config.SEARXNG_URL:
+        configured = urlparse(config.SEARXNG_URL)
+        trusted_internal = (
+            host == (configured.hostname or "").rstrip(".").lower()
+            and parsed.scheme == "http"
+            and not parsed.username and not parsed.password
+        )
     try:
         ip = ipaddress.ip_address(host)
         addresses = [ip]
@@ -43,7 +51,7 @@ async def _public_url(url: str) -> str:
         loop = asyncio.get_running_loop()
         records = await loop.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80), type=socket.SOCK_STREAM)
         addresses = [ipaddress.ip_address(row[4][0].split("%")[0]) for row in records]
-    if not addresses or any(not ip.is_global for ip in addresses):
+    if not addresses or (not trusted_internal and any(not ip.is_global for ip in addresses)):
         raise ValueError("Private, reserved, and non-public IP addresses are blocked")
     return url
 
@@ -55,7 +63,7 @@ async def search_web(query: str, limit: int = 5):
     if not query:
         return {"error": "Search query is empty"}
     base = config.SEARXNG_URL
-    await _public_url(base)
+    await _public_url(base, allow_configured_search_host=True)
     async with httpx.AsyncClient(timeout=15, follow_redirects=False) as client:
         response = await client.get(base + "/search", params={"q": query, "format": "json", "language": "all"})
         response.raise_for_status()
