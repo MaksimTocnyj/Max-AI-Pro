@@ -6,7 +6,7 @@ import httpx
 from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
 
-from . import config, store, engine
+from . import config, store, engine, mcp_client
 
 logger = logging.getLogger("max_ai.api")
 
@@ -17,7 +17,7 @@ async def lifespan(app):
     yield
 
 
-app = FastAPI(title="Max AI Pro API", version="1.1.0", lifespan=lifespan)
+app = FastAPI(title="Max AI Platform API", version="1.2.0", lifespan=lifespan)
 
 
 class Chat(BaseModel):
@@ -29,23 +29,17 @@ class Chat(BaseModel):
 def auth(value: str | None) -> None:
     if not config.MAX_API_KEYS:
         raise HTTPException(status_code=503, detail="API authentication is not configured")
-
     if not value or not value.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="Invalid API key")
-
-    supplied_key = value[7:]
-    if not any(hmac.compare_digest(supplied_key, key) for key in config.MAX_API_KEYS):
+    supplied = value[7:]
+    if not any(hmac.compare_digest(supplied, key) for key in config.MAX_API_KEYS):
         raise HTTPException(status_code=401, detail="Invalid API key")
 
 
 @app.get("/")
 async def root():
-    return {
-        "service": "Max AI",
-        "api_version": app.version,
-        "docs": "/docs",
-        "health": "/health",
-    }
+    return {"service": "Max AI", "api_version": app.version, "docs": "/docs",
+            "health": "/health", "mcp": "/v1/mcp/tools"}
 
 
 @app.get("/health")
@@ -55,19 +49,24 @@ async def health():
 
 @app.get("/health/ready")
 async def readiness():
-    """Check that the configured inference server responds to the OpenAI models endpoint."""
     headers = {"Authorization": f"Bearer {config.MODEL_API_KEY}"} if config.MODEL_API_KEY else {}
     try:
         async with httpx.AsyncClient(timeout=5) as client:
-            response = await client.get(
-                config.MODEL_BASE_URL.rstrip("/") + "/models",
-                headers=headers,
-            )
+            response = await client.get(config.MODEL_BASE_URL.rstrip("/") + "/models", headers=headers)
             response.raise_for_status()
-    except (httpx.HTTPError, ValueError):
+    except httpx.HTTPError:
         raise HTTPException(status_code=503, detail="Inference service is not ready")
-
     return {"ok": True, "model_service": "ready", "model": config.MODEL_NAME}
+
+
+@app.get("/v1/mcp/tools")
+async def mcp_tools(authorization: str | None = Header(default=None)):
+    auth(authorization)
+    try:
+        tools, errors = await mcp_client.list_tools()
+        return {"servers": len(mcp_client.configured_servers()), "tools": tools, "errors": errors}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 @app.post("/v1/chat/completions")
@@ -78,27 +77,13 @@ async def chat(body: Chat, authorization: str | None = Header(default=None)):
     except Exception:
         logger.exception("Inference request failed for client_id=%s", body.client_id)
         raise HTTPException(status_code=502, detail="The AI model could not process the request")
-
-    return {
-        "id": "max-ai",
-        "object": "chat.completion",
-        "model": config.MODEL_NAME,
-        "choices": [
-            {
-                "index": 0,
-                "message": {"role": "assistant", "content": answer},
-                "finish_reason": "stop",
-            }
-        ],
-    }
+    return {"id": "max-ai", "object": "chat.completion", "model": config.MODEL_NAME,
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": answer},
+                         "finish_reason": "stop"}]}
 
 
 @app.post("/v1/sessions/reset")
-async def reset(
-    client_id: str,
-    user_id: str,
-    authorization: str | None = Header(default=None),
-):
+async def reset(client_id: str, user_id: str, authorization: str | None = Header(default=None)):
     auth(authorization)
     store.clear(client_id, user_id)
     return {"ok": True}
