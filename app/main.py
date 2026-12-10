@@ -215,7 +215,7 @@ async def readiness():
         async with httpx.AsyncClient(timeout=5) as client:
             response = await client.get(config.MODEL_BASE_URL.rstrip("/") + "/models", headers=headers)
             response.raise_for_status()
-    except httpx.HTTPError:
+    except (httpx.HTTPError, OSError):
         raise HTTPException(status_code=503, detail="Inference service is not ready")
     return {"ok": True, "model_service": "ready", "models": model_registry.available_models()}
 
@@ -293,7 +293,7 @@ async def web_search_endpoint(body: WebSearchRequest, authorization: str | None 
         result = await web_search.search_web(body.query, body.limit)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
-    except httpx.HTTPError:
+    except (httpx.HTTPError, OSError):
         logger.exception("Web search provider failed")
         raise HTTPException(status_code=502, detail="Web search provider is unavailable")
     if result.get("error"):
@@ -308,7 +308,7 @@ async def web_open_endpoint(body: WebOpenRequest, authorization: str | None = He
         result = await web_search.open_web_page(body.url)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
-    except httpx.HTTPError:
+    except (httpx.HTTPError, OSError):
         logger.exception("Public web page fetch failed")
         raise HTTPException(status_code=502, detail="The public web page could not be fetched")
     if result.get("error"):
@@ -323,7 +323,7 @@ async def knowledge_import_url(body: KnowledgeImportURL, authorization: str | No
         page = await web_search.open_web_page(body.url)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
-    except httpx.HTTPError:
+    except (httpx.HTTPError, OSError):
         logger.exception("Knowledge URL import failed")
         raise HTTPException(status_code=502, detail="The source page could not be fetched")
     if page.get("error"):
@@ -580,7 +580,7 @@ async def account_knowledge_import_url(body: KnowledgeImportURL,
         page = await web_search.open_web_page(body.url)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
-    except httpx.HTTPError:
+    except (httpx.HTTPError, OSError):
         logger.exception("Account knowledge URL import failed")
         raise HTTPException(status_code=502, detail="The source page could not be fetched")
     if page.get("error"):
