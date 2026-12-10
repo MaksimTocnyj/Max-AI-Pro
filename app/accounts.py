@@ -73,6 +73,20 @@ def register(email: str, password: str) -> dict:
     return {"user": {"id": account_id, "email": email, "email_verified": False}, "verification_token": raw}
 
 
+def resend_verification(email: str):
+    email = email.strip().lower()
+    raw = secrets.token_urlsafe(32)
+    digest = hashlib.sha256(raw.encode()).hexdigest()
+    with store.connect() as c:
+        row = c.execute("SELECT id,email_verified FROM accounts WHERE email=?", (email,)).fetchone()
+        if not row or row["email_verified"]:
+            return None
+        c.execute("DELETE FROM email_verification_tokens WHERE account_id=?", (row["id"],))
+        c.execute("INSERT INTO email_verification_tokens(token_hash,account_id,expires_at) VALUES(?,?,?)",
+                  (digest, row["id"], int(time.time()) + 86400))
+    return raw
+
+
 def verify_email(raw_token: str) -> dict:
     digest = hashlib.sha256(raw_token.encode()).hexdigest()
     now = int(time.time())
