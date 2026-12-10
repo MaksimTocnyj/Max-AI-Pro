@@ -376,6 +376,25 @@ async def account_chat(body: AppChat, request: Request, authorization: str | Non
         watcher.cancel()
 
 
+@app.get("/v1/app/chats")
+async def account_chats(authorization: str | None = Header(default=None)):
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Account session required")
+    user = accounts.verify_token(authorization[7:])
+    return {"chats": store.list_app_chats(user["id"], 50)}
+
+
+@app.delete("/v1/app/chats/{chat_id}")
+async def account_delete_chat(chat_id: str, authorization: str | None = Header(default=None)):
+    if not chat_id or len(chat_id) > 64 or not all(ch.isalnum() or ch in "_-" for ch in chat_id):
+        raise HTTPException(status_code=400, detail="Invalid chat ID")
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Account session required")
+    user = accounts.verify_token(authorization[7:])
+    store.clear("max-app-" + chat_id, user["id"])
+    return {"ok": True}
+
+
 @app.get("/v1/app/history")
 async def account_history(chat_id: str = "default", authorization: str | None = Header(default=None)):
     if not authorization or not authorization.startswith("Bearer "):
