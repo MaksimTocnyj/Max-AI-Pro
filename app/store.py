@@ -473,10 +473,13 @@ def set_app_chat_project(account_id: str, chat_id: str, project_id: str | None):
                                 (project_id, account_id)).fetchone()
             if not project:
                 return None
+        first = c.execute("SELECT content FROM messages WHERE client=? AND user=? AND role='user' ORDER BY id LIMIT 1",
+                           ("max-app-" + chat_id, account_id)).fetchone()
+        fallback_title = ((first["content"] if first else "Новый чат") or "Новый чат")[:60]
         c.execute("""INSERT INTO app_chat_titles(account_id,chat_id,title,project_id)
                      VALUES(?,?,?,?) ON CONFLICT(account_id,chat_id) DO UPDATE SET
                      project_id=excluded.project_id,updated_at=CURRENT_TIMESTAMP""",
-                  (account_id, chat_id, "Новый чат", project_id))
+                  (account_id, chat_id, fallback_title, project_id))
         row = c.execute("SELECT project_id FROM app_chat_titles WHERE account_id=? AND chat_id=?",
                         (account_id, chat_id)).fetchone()
     return row["project_id"]
