@@ -85,42 +85,22 @@ def _normalize_ollama_message(message, round_index):
 
 
 async def _model_request(client, headers, payload, round_index):
-    """Use Ollama's native API for /v1 backends and cap CPU threads at the service limit."""
+    """Call the OpenAI-compatible endpoint exposed by the model server."""
     base = config.MODEL_BASE_URL.rstrip("/")
-    is_ollama_v1 = base.endswith("/v1")
+    if base.endswith("/v1"):
+        endpoint = base + "/chat/completions"
+    else:
+        endpoint = base + "/v1/chat/completions"
 
-    # The current Ollama deployment exposes /api/chat reliably; its /v1
-    # compatibility route has returned 404. Avoid a guaranteed failed request.
-    if not is_ollama_v1:
-        response = await client.post(base + "/chat/completions", headers=headers, json=payload)
-        if response.status_code != 404:
-            response.raise_for_status()
-            data = response.json()
-            return data["choices"][0]["message"]
-
-    native_base = base[:-3] if base.endswith("/v1") else base
-    native_payload = {
-        "model": payload["model"],
-        "messages": payload["messages"],
-        "stream": False,
-        "options": {
-            "temperature": payload.get("temperature", 0.7),
-            "num_predict": payload.get("max_tokens", config.MAX_OUTPUT_TOKENS),
-            "num_ctx": 1024,
-            "num_thread": 2,
-            "num_batch": 64,
-        },
-    }
-    if payload.get("tools"):
-        native_payload["tools"] = payload["tools"]
-    native_response = await client.post(
-        native_base + "/api/chat", headers=headers, json=native_payload
-    )
-    native_response.raise_for_status()
-    native_data = native_response.json()
-    if not isinstance(native_data, dict) or not isinstance(native_data.get("message"), dict):
-        raise RuntimeError("Inference service returned an invalid Ollama response")
-    return _normalize_ollama_message(native_data["message"], round_index)
+    # This deployment exposes the OpenAI-compatible /v1 API (including
+    # GET /v1/models). It does not expose Ollama's native /api/chat route.
+    response = await client.post(endpoint, headers=headers, json=payload)
+    response.raise_for_status()
+    data = response.json()
+    try:
+        return data["choices"][0]["message"]
+    except (KeyError, IndexError, TypeError) as exc:
+        raise RuntimeError("Inference service returned an invalid OpenAI-compatible response") from exc
 
 
 async def reply(client_id, user_id, message, model_id=None, external_history=None, save_history=True, extra_system=''):
