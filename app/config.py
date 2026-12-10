@@ -13,3 +13,5 @@ MAX_HISTORY = int(os.getenv("MAX_HISTORY", "20"))
 MCP_SERVERS_JSON = os.getenv("MCP_SERVERS_JSON", "[]")
 # Optional mapping: {"max-chat":"qwen2.5:7b","max-code":"qwen2.5-coder:7b",...}
 MAX_MODELS_JSON = os.getenv("MAX_MODELS_JSON", "{}")
+MEDIA_BASE_URL = os.getenv("MEDIA_BASE_URL", "").rstrip("/")
+MEDIA_API_KEY = os.getenv("MEDIA_API_KEY", "")
