@@ -90,7 +90,11 @@ async def reply(client_id, user_id, message, model_id=None, external_history=Non
         {"role": "user", "content": message},
     ]
     headers = {"Authorization": f"Bearer {config.MODEL_API_KEY}"} if config.MODEL_API_KEY else {}
-    tools, _ = await mcp_client.list_tools()
+    try:
+        tools, mcp_errors = await mcp_client.list_tools()
+    except Exception as exc:
+        # A broken optional MCP connector must never take down ordinary chat.
+        tools, mcp_errors = [], [{"server": "configuration", "error": str(exc)[:300]}]
     tool_map = {f"mcp__{t['server']}__{t['name']}": t for t in tools}
     payload = {
         "model": profile["model"], "messages": messages,
@@ -116,6 +120,8 @@ async def reply(client_id, user_id, message, model_id=None, external_history=Non
                     store.save(client_id, user_id, "user", message)
                     store.save(client_id, user_id, "assistant", answer)
                 return answer
+            if _ == MAX_TOOL_ROUNDS:
+                raise RuntimeError("Maximum MCP tool-call rounds exceeded")
             messages.append(assistant)
             for call in assistant["tool_calls"]:
                 name = call["function"]["name"]
