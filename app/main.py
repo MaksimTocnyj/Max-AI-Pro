@@ -34,7 +34,7 @@ async def lifespan(app):
 
 
 app = FastAPI(title="Max AI Platform API", version="1.7.0", lifespan=lifespan)
-app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_credentials=False, allow_methods=["GET", "POST", "DELETE", "OPTIONS"], allow_headers=["Authorization", "Content-Type"])
+app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_credentials=False, allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"], allow_headers=["Authorization", "Content-Type"])
 
 
 class Chat(BaseModel):
@@ -159,6 +159,17 @@ def admin_auth(value: str | None) -> None:
     if not any(hmac.compare_digest(supplied, key) for key in config.MAX_ADMIN_API_KEYS):
         raise HTTPException(status_code=403, detail="Admin access required")
 
+
+def owner_auth(value: str | None) -> None:
+    """Restrict knowledge-base mutations to the owner's server-side API key."""
+    if not config.MAX_API_KEYS:
+        raise HTTPException(status_code=503, detail="Owner API authentication is not configured")
+    if not value or not value.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Invalid owner API key")
+    supplied = value[7:]
+    if not any(hmac.compare_digest(supplied, key) for key in config.MAX_API_KEYS):
+        raise HTTPException(status_code=403, detail="Owner access required")
+
 @app.get("/")
 async def root():
     return {"service": "Max AI", "api_version": app.version, "docs": "/docs",
@@ -206,7 +217,7 @@ async def knowledge_documents(authorization: str | None = Header(default=None), 
 
 @app.post("/v1/knowledge/documents")
 async def knowledge_add(body: KnowledgeDocument, authorization: str | None = Header(default=None)):
-    auth(authorization)
+    owner_auth(authorization)
     digest = hashlib.sha256(body.content.encode("utf-8")).hexdigest()
     try:
         item = store.add_knowledge_document(body.title, body.content, body.source, content_hash=digest)
@@ -222,7 +233,7 @@ async def knowledge_upload(
     source: str = Form(default=""),
     authorization: str | None = Header(default=None),
 ):
-    auth(authorization)
+    owner_auth(authorization)
     filename = (file.filename or "upload.txt").replace("\\", "/").split("/")[-1][:255]
     raw = await file.read(knowledge.MAX_UPLOAD_BYTES + 1)
     await file.close()
@@ -244,7 +255,7 @@ async def knowledge_search(body: KnowledgeSearch, authorization: str | None = He
 
 @app.delete("/v1/knowledge/documents/{doc_id}")
 async def knowledge_delete(doc_id: str, authorization: str | None = Header(default=None)):
-    auth(authorization)
+    owner_auth(authorization)
     if not store.delete_knowledge_document(doc_id):
         raise HTTPException(status_code=404, detail="Knowledge document not found")
     return {"ok": True, "deleted": doc_id}
