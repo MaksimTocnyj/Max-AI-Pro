@@ -1,14 +1,19 @@
 {
-  "name": "max-ai-android",
-  "version": "1.0.0",
+  "name": "max-ai-mobile",
+  "version": "1.1.0",
   "private": true,
+  "description": "Max AI mobile clients for Android and iOS",
   "scripts": {
     "android:prepare": "npx cap add android && npx cap sync android",
-    "android:build": "cd android && ./gradlew assembleDebug"
+    "android:sync": "npx cap sync android",
+    "android:build": "cd android && ./gradlew assembleDebug",
+    "ios:prepare": "npx cap add ios && npx cap sync ios",
+    "ios:sync": "npx cap sync ios"
   },
   "dependencies": {
     "@capacitor/android": "^6.2.1",
-    "@capacitor/core": "^6.2.1"
+    "@capacitor/core": "^6.2.1",
+    "@capacitor/ios": "^6.2.1"
   },
   "devDependencies": {
     "@capacitor/cli": "^6.2.1"
