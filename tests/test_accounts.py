@@ -12,11 +12,17 @@ def isolated_db(tmp_path, monkeypatch):
     store.init_db()
 
 
-def test_register_and_login_round_trip():
+def test_registration_requires_email_verification_then_login_works():
     created = accounts.register("Test@Example.com", "correct-horse-battery")
     assert created["user"]["email"] == "test@example.com"
-    identity = accounts.verify_token(created["access_token"])
+    with pytest.raises(HTTPException) as error:
+        accounts.login("test@example.com", "correct-horse-battery")
+    assert error.value.status_code == 403
+
+    verified = accounts.verify_email(created["verification_token"])
+    identity = accounts.verify_token(verified["access_token"])
     assert identity["id"] == created["user"]["id"]
+    assert identity["email_verified"] is True
 
     logged_in = accounts.login("test@example.com", "correct-horse-battery")
     assert accounts.verify_token(logged_in["access_token"])["email"] == "test@example.com"
@@ -30,14 +36,24 @@ def test_duplicate_email_is_rejected():
 
 
 def test_tampered_session_is_rejected():
-    token = accounts.register("test@example.com", "correct-horse-battery")["access_token"]
+    created = accounts.register("test@example.com", "correct-horse-battery")
+    verified = accounts.verify_email(created["verification_token"])
     with pytest.raises(HTTPException) as error:
-        accounts.verify_token(token + "x")
+        accounts.verify_token(verified["access_token"] + "x")
     assert error.value.status_code == 401
 
 
+def test_verification_token_is_one_time_and_expires():
+    created = accounts.register("test@example.com", "correct-horse-battery")
+    accounts.verify_email(created["verification_token"])
+    with pytest.raises(HTTPException) as error:
+        accounts.verify_email(created["verification_token"])
+    assert error.value.status_code == 400
+
+
 def test_login_attempts_are_limited():
-    accounts.register("test@example.com", "correct-horse-battery")
+    created = accounts.register("test@example.com", "correct-horse-battery")
+    accounts.verify_email(created["verification_token"])
     for _ in range(10):
         with pytest.raises(HTTPException) as error:
             accounts.login("test@example.com", "wrong-password")
