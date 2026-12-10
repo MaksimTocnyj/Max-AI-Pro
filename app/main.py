@@ -499,7 +499,7 @@ async def account_chat(body: AppChat, request: Request, authorization: str | Non
             total += len(snippet)
             parts.append(f"[Содержимое файла: {item['filename']}]\\n{snippet}")
         enriched_message += "\\n\\nПРИКРЕПЛЁННЫЕ ФАЙЛЫ (извлечённый текст):\\n" + "\\n\\n".join(parts)
-    inference = asyncio.create_task(engine.reply("max-app-" + body.chat_id, user["id"], enriched_message, profile["id"]))
+    inference = asyncio.create_task(engine.reply("max-app-" + body.chat_id, user["id"], enriched_message, profile["id"], account_knowledge=True))
 
     async def cancel_when_disconnected():
         while not inference.done():
@@ -523,6 +523,94 @@ async def account_chat(body: AppChat, request: Request, authorization: str | Non
         raise HTTPException(status_code=502, detail="Ошибка модели. Попробуйте другую модель или повторите запрос.")
     finally:
         watcher.cancel()
+
+
+@app.get("/v1/app/knowledge")
+async def account_knowledge_list(authorization: str | None = Header(default=None)):
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Account session required")
+    user = accounts.verify_token(authorization[7:])
+    return {"documents": store.list_account_knowledge_documents(user["id"]),
+            "stats": store.account_knowledge_stats(user["id"])}
+
+
+@app.post("/v1/app/knowledge/documents")
+async def account_knowledge_add(body: KnowledgeDocument, authorization: str | None = Header(default=None)):
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Account session required")
+    user = accounts.verify_token(authorization[7:])
+    digest = hashlib.sha256(body.content.encode("utf-8")).hexdigest()
+    try:
+        item = store.add_account_knowledge_document(user["id"], body.title, body.content, body.source, content_hash=digest)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"ok": True, "document": item}
+
+
+@app.post("/v1/app/knowledge/upload")
+async def account_knowledge_upload(file: UploadFile = File(...), title: str = Form(default=""),
+                                   source: str = Form(default=""),
+                                   authorization: str | None = Header(default=None)):
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Account session required")
+    user = accounts.verify_token(authorization[7:])
+    filename = (file.filename or "document.txt").replace("\\\\", "/").split("/")[-1][:255]
+    raw = await file.read(knowledge.MAX_UPLOAD_BYTES + 1)
+    await file.close()
+    try:
+        extracted = knowledge.extract_text(filename, raw)
+    except (ValueError, ImportError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    digest = hashlib.sha256(raw).hexdigest()
+    try:
+        item = store.add_account_knowledge_document(user["id"], title.strip() or filename,
+                                                     extracted, source, filename, digest)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"ok": True, "document": item, "extracted_characters": len(extracted)}
+
+
+@app.post("/v1/app/knowledge/import-url")
+async def account_knowledge_import_url(body: KnowledgeImportURL,
+                                       authorization: str | None = Header(default=None)):
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Account session required")
+    user = accounts.verify_token(authorization[7:])
+    try:
+        page = await web_search.open_web_page(body.url)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except httpx.HTTPError:
+        logger.exception("Account knowledge URL import failed")
+        raise HTTPException(status_code=502, detail="The source page could not be fetched")
+    if page.get("error"):
+        raise HTTPException(status_code=422, detail=page["error"])
+    content = (page.get("content") or "").strip()
+    if len(content) < 80:
+        raise HTTPException(status_code=422, detail="The page contains too little readable text to index")
+    digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
+    item = store.add_account_knowledge_document(user["id"], body.title.strip() or page.get("title") or page["url"],
+                                                content, page["url"], content_hash=digest)
+    return {"ok": True, "document": item, "url": page["url"],
+            "extracted_characters": len(content), "truncated": page.get("truncated", False)}
+
+
+@app.post("/v1/app/knowledge/search")
+async def account_knowledge_search(body: KnowledgeSearch, authorization: str | None = Header(default=None)):
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Account session required")
+    user = accounts.verify_token(authorization[7:])
+    return {"query": body.query, "results": store.search_account_knowledge(user["id"], body.query, body.limit)}
+
+
+@app.delete("/v1/app/knowledge/documents/{doc_id}")
+async def account_knowledge_delete(doc_id: str, authorization: str | None = Header(default=None)):
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Account session required")
+    user = accounts.verify_token(authorization[7:])
+    if not store.delete_account_knowledge_document(user["id"], doc_id):
+        raise HTTPException(status_code=404, detail="Knowledge document not found")
+    return {"ok": True, "deleted": doc_id}
 
 
 @app.get("/v1/app/chats")
