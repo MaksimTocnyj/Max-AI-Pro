@@ -22,7 +22,11 @@ def _issue_token(account_id: str, email: str) -> str:
     if len(config.AUTH_SECRET) < 32:
         raise HTTPException(status_code=503, detail="Account authentication is not configured")
     now = int(time.time())
-    payload = _b64(json.dumps({"sub": account_id, "email": email, "iat": now,
+    with store.connect() as c:
+        row = c.execute("SELECT token_version FROM accounts WHERE id=?", (account_id,)).fetchone()
+    if not row:
+        raise HTTPException(status_code=401, detail="Account not found")
+    payload = _b64(json.dumps({"sub": account_id, "email": email, "ver": int(row["token_version"]), "iat": now,
                                "exp": now + config.AUTH_TOKEN_TTL_SECONDS}, separators=(",", ":")).encode())
     signature = _b64(hmac.new(config.AUTH_SECRET.encode(), payload.encode(), hashlib.sha256).digest())
     return payload + "." + signature
@@ -40,8 +44,9 @@ def verify_token(token: str) -> dict:
         if int(data["exp"]) < int(time.time()):
             raise ValueError("expired")
         with store.connect() as c:
-            row = c.execute("SELECT email,email_verified FROM accounts WHERE id=?", (str(data["sub"]),)).fetchone()
-        if not row or row["email"].lower() != str(data["email"]).lower():
+            row = c.execute("SELECT email,email_verified,token_version FROM accounts WHERE id=?", (str(data["sub"]),)).fetchone()
+        if (not row or row["email"].lower() != str(data["email"]).lower()
+                or int(data.get("ver", -1)) != int(row["token_version"])):
             raise ValueError("account not found or inactive")
         return {"id": str(data["sub"]), "email": row["email"], "email_verified": bool(row["email_verified"])}
     except Exception:
@@ -158,7 +163,7 @@ def change_password(account_id: str, current_password: str, new_password: str) -
             raise HTTPException(status_code=401, detail="Текущий пароль указан неверно")
         salt = secrets.token_bytes(16)
         c.execute(
-            "UPDATE accounts SET password_hash=?,password_salt=? WHERE id=?",
+            "UPDATE accounts SET password_hash=?,password_salt=?,token_version=token_version+1 WHERE id=?",
             (_password_hash(new_password, salt), _b64(salt), account_id),
         )
         # One-time verification links must not survive a credential change.
