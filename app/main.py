@@ -340,6 +340,10 @@ class LinkTelegram(BaseModel):
     init_data: str = Field(min_length=1, max_length=10000)
 
 
+class LinkVK(BaseModel):
+    launch_params: dict[str, str]
+
+
 @app.post("/v1/app/link-telegram")
 async def account_link_telegram(body: LinkTelegram, authorization: str | None = Header(default=None)):
     if not authorization or not authorization.startswith("Bearer "):
