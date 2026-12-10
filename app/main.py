@@ -9,12 +9,12 @@ from urllib.parse import urlencode, parse_qsl
 from contextlib import asynccontextmanager
 
 import httpx
-from fastapi import FastAPI, Header, HTTPException, UploadFile, File, Form
+from fastapi import FastAPI, Header, HTTPException, UploadFile, File, Form, Request
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-from . import config, store, engine, mcp_client, model_registry, knowledge, knowledge_seed, learning, accounts
+from . import config, store, engine, mcp_client, model_registry, knowledge, knowledge_seed, learning, accounts, emailer
 
 logger = logging.getLogger("max_ai.api")
 
@@ -79,6 +79,11 @@ class AuthLogin(BaseModel):
 
 class AppChat(BaseModel):
     message: str = Field(min_length=1, max_length=12000)
+    model: str | None = Field(default=None, max_length=100)
+
+
+class EmailVerify(BaseModel):
+    token: str = Field(min_length=20, max_length=200)
 
 
 class AppFeedback(BaseModel):
@@ -288,7 +293,25 @@ async def vk_chat(body: VKChat):
 
 @app.post("/v1/auth/register")
 async def account_register(body: AuthRegister):
-    return accounts.register(body.email, body.password)
+    if not emailer.smtp_configured():
+        raise HTTPException(status_code=503, detail="Подтверждение почты пока не настроено. Владелец должен подключить Gmail SMTP в Railway Variables.")
+    result = accounts.register(body.email, body.password)
+    link = config.APP_PUBLIC_URL + "/app/?verify=" + result["verification_token"]
+    try:
+        await asyncio.to_thread(emailer.send_verification, body.email.strip().lower(), link)
+    except Exception:
+        logger.exception("Verification email delivery failed")
+        with store.connect() as c:
+            c.execute("DELETE FROM email_verification_tokens WHERE account_id=?", (result["user"]["id"],))
+            c.execute("DELETE FROM accounts WHERE id=? AND email_verified=0", (result["user"]["id"],))
+        raise HTTPException(status_code=503, detail="Не удалось отправить письмо. Проверьте настройки SMTP и попробуйте снова.")
+    return {"ok": True, "verification_required": True, "email": result["user"]["email"],
+            "message": "Письмо с подтверждением отправлено. Проверьте входящие и папку Спам."}
+
+
+@app.post("/v1/auth/verify")
+async def account_verify(body: EmailVerify):
+    return accounts.verify_email(body.token)
 
 
 @app.post("/v1/auth/login")
@@ -301,20 +324,50 @@ async def account_me(authorization: str | None = Header(default=None)):
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="Account session required")
     user = accounts.verify_token(authorization[7:])
-    return {"user": {**user, "email_verified": False}}
+    return {"user": user}
+
+
+@app.get("/v1/app/models")
+async def account_models(authorization: str | None = Header(default=None)):
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Account session required")
+    accounts.verify_token(authorization[7:])
+    return {"data": model_registry.available_models(), "default": "max-chat"}
 
 
 @app.post("/v1/app/chat")
-async def account_chat(body: AppChat, authorization: str | None = Header(default=None)):
+async def account_chat(body: AppChat, request: Request, authorization: str | None = Header(default=None)):
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="Account session required")
     user = accounts.verify_token(authorization[7:])
     try:
-        answer = await engine.reply("max-app", user["id"], body.message)
-        return {"answer": answer, "user": user}
+        profile = model_registry.get_model(body.model)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Неизвестная модель. Обновите список моделей.")
+    inference = asyncio.create_task(engine.reply("max-app", user["id"], body.message, profile["id"]))
+
+    async def cancel_when_disconnected():
+        while not inference.done():
+            if await request.is_disconnected():
+                inference.cancel()
+                return
+            await asyncio.sleep(0.25)
+
+    watcher = asyncio.create_task(cancel_when_disconnected())
+    try:
+        answer = await asyncio.wait_for(inference, timeout=config.MODEL_TIMEOUT + 5)
+        return {"answer": answer, "user": user, "model": profile["id"]}
+    except asyncio.CancelledError:
+        inference.cancel()
+        raise
+    except asyncio.TimeoutError:
+        inference.cancel()
+        raise HTTPException(status_code=504, detail="Модель не ответила за отведённое время. Попробуйте ещё раз или выберите другую модель.")
     except Exception:
-        logger.exception("Account chat failed for account_id=%s", user["id"])
-        raise HTTPException(status_code=502, detail="Max AI model could not process the request")
+        logger.exception("Account chat failed for account_id=%s model=%s", user["id"], profile["id"])
+        raise HTTPException(status_code=502, detail="Ошибка модели. Попробуйте другую модель или повторите запрос.")
+    finally:
+        watcher.cancel()
 
 
 @app.post("/v1/app/feedback")
