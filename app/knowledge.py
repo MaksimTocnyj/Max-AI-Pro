@@ -4,7 +4,7 @@ import re
 from html.parser import HTMLParser
 
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
-ALLOWED_EXTENSIONS = {".txt", ".md", ".html", ".htm", ".pdf", ".docx"}
+ALLOWED_EXTENSIONS = {".txt", ".md", ".html", ".htm", ".pdf", ".docx", ".py", ".js", ".ts", ".jsx", ".tsx", ".json", ".yaml", ".yml", ".xml", ".csv", ".log", ".sql", ".sh", ".css", ".java", ".go", ".rs", ".toml", ".ini"}
 
 
 class _TextExtractor(HTMLParser):
@@ -36,8 +36,8 @@ def extract_text(filename: str, raw: bytes) -> str:
     name = filename.lower()
     ext = "." + name.rsplit(".", 1)[-1] if "." in name else ""
     if ext not in ALLOWED_EXTENSIONS:
-        raise ValueError("Supported formats: TXT, MD, HTML, PDF, DOCX")
-    if ext in {".txt", ".md"}:
+        raise ValueError("Supported formats: text, Markdown, HTML, PDF, DOCX, Python, JavaScript, TypeScript, JSON, YAML, XML, CSV, SQL and common source files")
+    if ext in ALLOWED_EXTENSIONS - {".html", ".htm", ".pdf", ".docx"}:
         text = raw.decode("utf-8-sig", errors="replace")
     elif ext in {".html", ".htm"}:
         parser = _TextExtractor()
