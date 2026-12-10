@@ -681,7 +681,7 @@ async def openai_compatible_chat(body: OpenAIChat, authorization: str | None = H
     try:
         answer = await engine.reply("max-openai-compatible", (body.user or "external-integration")[:150],
             latest_user, profile["id"], external_history=context[-20:], save_history=False,
-            extra_system="\\n\\n".join(system_parts)[:8000])
+            extra_system="\n\n".join(system_parts)[:8000])
     except Exception:
         logger.exception("OpenAI-compatible integration request failed")
         raise HTTPException(status_code=502, detail="Max AI model could not process the request")
