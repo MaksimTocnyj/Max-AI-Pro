@@ -170,6 +170,16 @@ def owner_auth(value: str | None) -> None:
     if not any(hmac.compare_digest(supplied, key) for key in config.MAX_API_KEYS):
         raise HTTPException(status_code=403, detail="Owner access required")
 
+def account_or_api_auth(value: str | None) -> None:
+    """Allow a signed web-app session or a server-side API key for read-only tool discovery."""
+    if not value or not value.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Authentication required")
+    try:
+        accounts.verify_token(value[7:])
+        return
+    except HTTPException:
+        auth(value, allow_account_keys=True)
+
 @app.get("/")
 async def root():
     return {"service": "Max AI", "api_version": app.version, "docs": "/docs",
@@ -201,7 +211,7 @@ async def models(authorization: str | None = Header(default=None)):
 
 @app.get("/v1/mcp/tools")
 async def mcp_tools(authorization: str | None = Header(default=None)):
-    auth(authorization)
+    account_or_api_auth(authorization)
     try:
         tools, errors = await mcp_client.list_tools()
         return {"servers": len(mcp_client.configured_servers()), "tools": tools, "errors": errors}
