@@ -1,12 +1,13 @@
 import os
 
-MODEL_BASE_URL=os.getenv('MODEL_BASE_URL','http://localhost:11434/v1')
-MODEL_API_KEY=os.getenv('MODEL_API_KEY','')
-MODEL_NAME=os.getenv('MODEL_NAME','qwen2.5:3b')
-MAX_API_KEYS=[x.strip() for x in os.getenv('MAX_API_KEYS','').split(',') if x.strip()]
-TELEGRAM_BOT_TOKEN=os.getenv('TELEGRAM_BOT_TOKEN','')
-OWNER_TELEGRAM_ID=os.getenv('OWNER_TELEGRAM_ID','8348697051').strip()
-API_BASE_URL=os.getenv('API_BASE_URL','http://max-ai-api.railway.internal:8000').rstrip('/')
-DATABASE_PATH=os.getenv('DATABASE_PATH','/data/max_ai.sqlite3')
-SYSTEM_PROMPT=os.getenv('SYSTEM_PROMPT','Ты — Max AI. Отвечай полезно и честно.')
-MAX_HISTORY=int(os.getenv('MAX_HISTORY','20'))
+MODEL_BASE_URL = os.getenv("MODEL_BASE_URL", "http://localhost:11434/v1")
+MODEL_API_KEY = os.getenv("MODEL_API_KEY", "")
+MODEL_NAME = os.getenv("MODEL_NAME", "qwen2.5:0.5b")
+MAX_API_KEYS = [x.strip() for x in os.getenv("MAX_API_KEYS", "").split(",") if x.strip()]
+TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
+OWNER_TELEGRAM_ID = os.getenv("OWNER_TELEGRAM_ID", "8348697051").strip()
+API_BASE_URL = os.getenv("API_BASE_URL", "http://max-ai-api.railway.internal:8000").rstrip("/")
+DATABASE_PATH = os.getenv("DATABASE_PATH", "/data/max_ai.sqlite3")
+SYSTEM_PROMPT = os.getenv("SYSTEM_PROMPT", "Ты — Max AI. Отвечай полезно и честно.")
+MAX_HISTORY = int(os.getenv("MAX_HISTORY", "20"))
+MCP_SERVERS_JSON = os.getenv("MCP_SERVERS_JSON", "[]")
