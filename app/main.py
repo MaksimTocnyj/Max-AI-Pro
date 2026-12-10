@@ -783,6 +783,24 @@ async def account_history(chat_id: str = "default", authorization: str | None = 
     return {"messages": store.history("max-app-" + chat_id, user["id"])}
 
 
+@app.get("/v1/app/files")
+async def account_list_files(authorization: str | None = Header(default=None)):
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Account session required")
+    user = accounts.verify_token(authorization[7:])
+    return {"files": store.list_app_files(user["id"])}
+
+
+@app.delete("/v1/app/files/{file_id}")
+async def account_delete_file(file_id: str, authorization: str | None = Header(default=None)):
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Account session required")
+    user = accounts.verify_token(authorization[7:])
+    if not store.delete_app_file(file_id, user["id"]):
+        raise HTTPException(status_code=404, detail="Файл не найден")
+    return {"ok": True}
+
+
 @app.post("/v1/app/files")
 async def account_upload_file(file: UploadFile = File(...), authorization: str | None = Header(default=None)):
     if not authorization or not authorization.startswith("Bearer "):
