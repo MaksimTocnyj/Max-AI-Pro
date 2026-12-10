@@ -749,7 +749,7 @@ async def learning_prompt_reset(authorization: str | None = Header(default=None)
     return {"ok": True, "status": "reset"}
 
 
-@app.post("/v1/chat/completions")
+@app.post("/v1/chat")
 async def chat(body: Chat, authorization: str | None = Header(default=None)):
     auth(authorization, allow_account_keys=True)
     try:
