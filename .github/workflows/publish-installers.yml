@@ -24,9 +24,6 @@ jobs:
           - os: windows-latest
             platform: win
             artifact: max-ai-windows
-          - os: macos-latest
-            platform: mac
-            artifact: max-ai-macos
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
