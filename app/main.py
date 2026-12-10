@@ -125,6 +125,10 @@ class AppChatRename(BaseModel):
     title: str = Field(min_length=1, max_length=100)
 
 
+class AppProjectLink(BaseModel):
+    project_id: str | None = Field(default=None, max_length=64)
+
+
 class AppShare(BaseModel):
     title: str = Field(default="Диалог Max AI", max_length=180)
     messages: list[dict] = Field(min_length=1, max_length=40)
@@ -747,6 +751,34 @@ async def account_chats(authorization: str | None = Header(default=None)):
     for item in items:
         item["title"] = store.get_app_chat_title(user["id"], item["id"], item["title"])
     return {"chats": items}
+
+
+@app.patch("/v1/app/chats/{chat_id}/project")
+async def account_set_chat_project(chat_id: str, body: AppProjectLink, authorization: str | None = Header(default=None)):
+    if not chat_id or len(chat_id) > 64 or not all(ch.isalnum() or ch in "_-" for ch in chat_id):
+        raise HTTPException(status_code=400, detail="Invalid chat ID")
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Account session required")
+    user = accounts.verify_token(authorization[7:])
+    project_id = store.set_app_chat_project(user["id"], chat_id, body.project_id)
+    if body.project_id is not None and project_id is None:
+        raise HTTPException(status_code=404, detail="Чат или проект не найден")
+    if body.project_id is None and project_id is None and not store.history("max-app-" + chat_id, user["id"]):
+        raise HTTPException(status_code=404, detail="Чат не найден")
+    return {"ok": True, "project_id": project_id}
+
+
+@app.patch("/v1/app/files/{file_id}/project")
+async def account_set_file_project(file_id: str, body: AppProjectLink, authorization: str | None = Header(default=None)):
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Account session required")
+    user = accounts.verify_token(authorization[7:])
+    project_id = store.set_app_file_project(user["id"], file_id, body.project_id)
+    if body.project_id is not None and project_id is None:
+        raise HTTPException(status_code=404, detail="Файл или проект не найден")
+    if body.project_id is None and project_id is None and not any(x["id"] == file_id for x in store.list_app_files(user["id"])):
+        raise HTTPException(status_code=404, detail="Файл не найден")
+    return {"ok": True, "project_id": project_id}
 
 
 @app.patch("/v1/app/chats/{chat_id}")
