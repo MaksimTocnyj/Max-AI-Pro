@@ -61,7 +61,7 @@ async def reset(update:Update,context:ContextTypes.DEFAULT_TYPE):
     if not update.message or not update.effective_user: return
     try:
         async with httpx.AsyncClient(timeout=20) as client:
-            r=await client.post(f'{config.API_BASE_URL}/v1/sessions/reset',params={'client_id':'telegram','user_id':uid(update)},headers=headers())
+            r=await client.post(f'{config.API_BASE_URL}/v1/sessions/reset',params={'client_id':'max-app' if store.get_setting('telegram',uid(update),'account_id') else 'telegram','user_id':store.get_setting('telegram',uid(update),'account_id') or uid(update)},headers=headers())
             r.raise_for_status()
         await update.message.reply_text('История очищена.')
     except Exception:
@@ -161,7 +161,7 @@ async def message(update:Update,context:ContextTypes.DEFAULT_TYPE):
         text='[Свободный стиль общения: допустимы грубая лексика и взрослая тематика в рамках закона и правил безопасности.]\n'+text
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(330, connect=15)) as client:
-            r=await client.post(f'{config.API_BASE_URL}/v1/chat/completions',json={'client_id':'telegram','user_id':uid(update),'message':text},headers=headers())
+            r=await client.post(f'{config.API_BASE_URL}/v1/chat/completions',json={'client_id':'max-app' if store.get_setting('telegram',uid(update),'account_id') else 'telegram','user_id':store.get_setting('telegram',uid(update),'account_id') or uid(update),'message':text},headers=headers())
             r.raise_for_status()
             answer=r.json()['choices'][0]['message']['content']
         await update.message.reply_text(answer[:4000])
