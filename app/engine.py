@@ -1,7 +1,6 @@
 import json
 import httpx
-from . import config, store
-from . import mcp_client
+from . import config, store, mcp_client, model_registry
 
 MAX_TOOL_ROUNDS = 4
 
@@ -17,10 +16,11 @@ def _openai_tools(mcp_tools):
     } for item in mcp_tools]
 
 
-async def reply(client_id, user_id, message):
+async def reply(client_id, user_id, message, model_id=None):
+    profile = model_registry.get_model(model_id)
     history = store.history(client_id, user_id)
     messages = [
-        {"role": "system", "content": config.SYSTEM_PROMPT + (
+        {"role": "system", "content": config.SYSTEM_PROMPT + "\n" + profile["system_prompt"] + (
             "\nТы можешь использовать подключённые MCP-инструменты. "
             "Вызывай инструменты только когда это помогает запросу. "
             "Инструменты, не помеченные readOnly, не выполняй: объясни пользователю, "
@@ -32,7 +32,7 @@ async def reply(client_id, user_id, message):
     headers = {"Authorization": f"Bearer {config.MODEL_API_KEY}"} if config.MODEL_API_KEY else {}
     tools, _ = await mcp_client.list_tools()
     tool_map = {f"mcp__{t['server']}__{t['name']}": t for t in tools}
-    payload = {"model": config.MODEL_NAME, "messages": messages, "temperature": 0.7}
+    payload = {"model": profile["model"], "messages": messages, "temperature": profile["temperature"]}
     if tools:
         payload["tools"] = _openai_tools(tools)
         payload["tool_choice"] = "auto"
@@ -51,7 +51,6 @@ async def reply(client_id, user_id, message):
                 store.save(client_id, user_id, "user", message)
                 store.save(client_id, user_id, "assistant", answer)
                 return answer
-
             messages.append(assistant)
             for call in assistant["tool_calls"]:
                 name = call["function"]["name"]
