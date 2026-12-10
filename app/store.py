@@ -11,6 +11,15 @@ def connect():
 
 def init_db():
     with connect() as c:
+        c.execute('''CREATE TABLE IF NOT EXISTS accounts (
+            id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+            password_hash TEXT NOT NULL, password_salt TEXT NOT NULL,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP
+        )''')
+        c.execute('''CREATE TABLE IF NOT EXISTS auth_attempts (
+            email TEXT PRIMARY KEY, attempts INTEGER NOT NULL DEFAULT 0,
+            window_started INTEGER NOT NULL
+        )''')
         c.execute('CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY, client TEXT, user TEXT, role TEXT, content TEXT)')
         c.execute('CREATE INDEX IF NOT EXISTS msg_idx ON messages(client,user,id)')
         c.execute('CREATE TABLE IF NOT EXISTS user_settings (client TEXT, user TEXT, key TEXT, value TEXT, PRIMARY KEY(client,user,key))')
