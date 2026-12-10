@@ -16,6 +16,7 @@ def init_db():
             password_hash TEXT NOT NULL, password_salt TEXT NOT NULL,
             email_verified INTEGER NOT NULL DEFAULT 0,
             token_version INTEGER NOT NULL DEFAULT 0,
+            display_name TEXT NOT NULL DEFAULT '',
             created_at TEXT DEFAULT CURRENT_TIMESTAMP
         )''')
         cols = {r["name"] for r in c.execute("PRAGMA table_info(accounts)").fetchall()}
@@ -23,7 +24,13 @@ def init_db():
             c.execute("ALTER TABLE accounts ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 0")
         if "token_version" not in cols:
             c.execute("ALTER TABLE accounts ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0")
+        if "display_name" not in cols:
+            c.execute("ALTER TABLE accounts ADD COLUMN display_name TEXT NOT NULL DEFAULT ''")
         c.execute('''CREATE TABLE IF NOT EXISTS email_verification_tokens (
+            token_hash TEXT PRIMARY KEY, account_id TEXT NOT NULL, expires_at INTEGER NOT NULL,
+            used_at INTEGER DEFAULT NULL
+        )''')
+        c.execute('''CREATE TABLE IF NOT EXISTS password_reset_tokens (
             token_hash TEXT PRIMARY KEY, account_id TEXT NOT NULL, expires_at INTEGER NOT NULL,
             used_at INTEGER DEFAULT NULL
         )''')
