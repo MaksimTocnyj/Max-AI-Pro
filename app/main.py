@@ -65,6 +65,7 @@ class Feedback(BaseModel):
 class AuthRegister(BaseModel):
     email: str = Field(min_length=3, max_length=254)
     password: str = Field(min_length=10, max_length=128)
+    terms_accepted: bool = False
 
 
 class AuthLogin(BaseModel):
@@ -252,6 +253,8 @@ def require_telegram_owner(init_data: str) -> dict:
 
 @app.post("/v1/auth/register")
 async def account_register(body: AuthRegister):
+    if not body.terms_accepted:
+        raise HTTPException(status_code=400, detail="Необходимо принять условия использования и политику конфиденциальности.")
     if not emailer.smtp_configured():
         raise HTTPException(status_code=503, detail="Подтверждение почты пока не настроено. Владелец должен подключить Gmail SMTP в Railway Variables.")
     result = accounts.register(body.email, body.password)
