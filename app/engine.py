@@ -84,28 +84,34 @@ def _normalize_ollama_message(message, round_index):
 
 
 async def _model_request(client, headers, payload, round_index):
-    """Prefer Ollama's native API; fall back to OpenAI compatibility for older/custom backends."""
+    """Use Ollama's native API for /v1 backends and cap CPU threads at the service limit."""
     base = config.MODEL_BASE_URL.rstrip("/")
-    openai_url = base + "/chat/completions"
-    response = await client.post(openai_url, headers=headers, json=payload)
-    if response.status_code != 404:
-        response.raise_for_status()
-        data = response.json()
-        return data["choices"][0]["message"]
+    is_ollama_v1 = base.endswith("/v1")
 
-    # Ollama's native endpoint is stable even when its optional OpenAI-compatible
-    # endpoint is unavailable in the deployed Ollama build.
+    # The current Ollama deployment exposes /api/chat reliably; its /v1
+    # compatibility route has returned 404. Avoid a guaranteed failed request.
+    if not is_ollama_v1:
+        response = await client.post(base + "/chat/completions", headers=headers, json=payload)
+        if response.status_code != 404:
+            response.raise_for_status()
+            data = response.json()
+            return data["choices"][0]["message"]
+
     native_base = base[:-3] if base.endswith("/v1") else base
     native_payload = {
         "model": payload["model"],
         "messages": payload["messages"],
         "stream": False,
-        "tools": payload.get("tools", []),
         "options": {
             "temperature": payload.get("temperature", 0.7),
             "num_predict": payload.get("max_tokens", config.MAX_OUTPUT_TOKENS),
+            "num_ctx": 1024,
+            "num_thread": 2,
+            "num_batch": 64,
         },
     }
+    if payload.get("tools"):
+        native_payload["tools"] = payload["tools"]
     native_response = await client.post(
         native_base + "/api/chat", headers=headers, json=native_payload
     )
