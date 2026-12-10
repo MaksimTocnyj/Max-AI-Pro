@@ -5,6 +5,7 @@ import time
 import base64
 import json
 import asyncio
+import secrets
 from urllib.parse import urlencode, parse_qsl
 from contextlib import asynccontextmanager
 
@@ -77,6 +78,12 @@ class AppChat(BaseModel):
     message: str = Field(min_length=1, max_length=12000)
     model: str | None = Field(default=None, max_length=100)
     chat_id: str = Field(default="default", min_length=1, max_length=64, pattern=r"^[a-zA-Z0-9_-]+$")
+    file_ids: list[str] = Field(default_factory=list, max_length=5)
+
+
+class AppShare(BaseModel):
+    title: str = Field(default="Диалог Max AI", max_length=180)
+    messages: list[dict] = Field(min_length=1, max_length=40)
 
 
 class EmailVerify(BaseModel):
@@ -321,7 +328,20 @@ async def account_chat(body: AppChat, request: Request, authorization: str | Non
         profile = model_registry.get_model(body.model)
     except KeyError:
         raise HTTPException(status_code=404, detail="Неизвестная модель. Обновите список моделей.")
-    inference = asyncio.create_task(engine.reply("max-app-" + body.chat_id, user["id"], body.message, profile["id"]))
+    attached = store.get_app_files(body.file_ids, user["id"])
+    enriched_message = body.message
+    if attached:
+        parts = []
+        total = 0
+        for item in attached:
+            remaining = 40000 - total
+            if remaining <= 0:
+                break
+            snippet = item["extracted_text"][:remaining]
+            total += len(snippet)
+            parts.append(f"[Содержимое файла: {item['filename']}]\\n{snippet}")
+        enriched_message += "\\n\\nПРИКРЕПЛЁННЫЕ ФАЙЛЫ (извлечённый текст):\\n" + "\\n\\n".join(parts)
+    inference = asyncio.create_task(engine.reply("max-app-" + body.chat_id, user["id"], enriched_message, profile["id"]))
 
     async def cancel_when_disconnected():
         while not inference.done():
@@ -355,6 +375,68 @@ async def account_history(chat_id: str = "default", authorization: str | None = 
     if not chat_id or len(chat_id) > 64 or not all(ch.isalnum() or ch in "_-" for ch in chat_id):
         raise HTTPException(status_code=400, detail="Invalid chat ID")
     return {"messages": store.history("max-app-" + chat_id, user["id"])}
+
+
+@app.post("/v1/app/files")
+async def account_upload_file(file: UploadFile = File(...), authorization: str | None = Header(default=None)):
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Account session required")
+    user = accounts.verify_token(authorization[7:])
+    filename = (file.filename or "document.txt").replace("\\\\", "/").split("/")[-1][:255]
+    raw = await file.read(10 * 1024 * 1024 + 1)
+    await file.close()
+    if len(raw) > 10 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Файл больше 10 МБ")
+    try:
+        extracted = knowledge.extract_text(filename, raw)
+    except (ValueError, ImportError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if not extracted.strip():
+        raise HTTPException(status_code=400, detail="Не удалось извлечь текст. Для сканов и изображений потребуется OCR.")
+    file_id = secrets.token_urlsafe(18)
+    store.save_app_file(file_id, user["id"], filename, file.content_type or "", extracted)
+    return {"id": file_id, "filename": filename, "characters": len(extracted)}
+
+
+@app.post("/v1/app/shares")
+async def account_create_share(body: AppShare, authorization: str | None = Header(default=None)):
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Account session required")
+    user = accounts.verify_token(authorization[7:])
+    clean = []
+    for item in body.messages:
+        role = item.get("role")
+        content = str(item.get("content", ""))[:20000]
+        if role in {"user", "assistant"} and content:
+            clean.append({"role": role, "content": content})
+    if not clean:
+        raise HTTPException(status_code=400, detail="Нет сообщений для публикации")
+    slug = secrets.token_urlsafe(15)
+    payload = json.dumps(clean, ensure_ascii=False)
+    store.create_shared_item(slug, user["id"], body.title, payload)
+    return {"url": config.APP_PUBLIC_URL + "/app/?share=" + slug, "slug": slug}
+
+
+@app.get("/v1/public/shares/{slug}")
+async def public_shared_item(slug: str):
+    item = store.get_shared_item(slug)
+    if not item:
+        raise HTTPException(status_code=404, detail="Ссылка не найдена или отключена")
+    try:
+        messages = json.loads(item["payload"])
+    except (ValueError, TypeError):
+        raise HTTPException(status_code=500, detail="Не удалось прочитать публикацию")
+    return {"title": item["title"], "messages": messages, "created_at": item["created_at"]}
+
+
+@app.delete("/v1/app/shares/{slug}")
+async def account_revoke_share(slug: str, authorization: str | None = Header(default=None)):
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Account session required")
+    user = accounts.verify_token(authorization[7:])
+    if not store.revoke_shared_item(slug, user["id"]):
+        raise HTTPException(status_code=404, detail="Ссылка не найдена")
+    return {"ok": True}
 
 
 @app.post("/v1/app/feedback")
