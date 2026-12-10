@@ -24,3 +24,8 @@ MAX_OUTPUT_TOKENS = int(os.getenv('MAX_OUTPUT_TOKENS', '1024'))
 
 SEARXNG_URL = os.getenv("SEARXNG_URL", "").rstrip("/")
 MAX_ADMIN_API_KEYS = [x.strip() for x in os.getenv("MAX_ADMIN_API_KEYS", "").split(",") if x.strip()]
+
+OWNER_VK_PROFILE_URL = os.getenv("OWNER_VK_PROFILE_URL", "https://vk.com/maksimkakhmelev").strip()
+TELEGRAM_WEBAPP_URL = os.getenv("TELEGRAM_WEBAPP_URL", "").rstrip("/")
+TELEGRAM_WEBAPP_INIT_TTL = int(os.getenv("TELEGRAM_WEBAPP_INIT_TTL", "86400"))
+SELF_IMPROVEMENT_INTERVAL_SECONDS = int(os.getenv("SELF_IMPROVEMENT_INTERVAL_SECONDS", "21600"))
