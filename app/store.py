@@ -30,6 +30,8 @@ def init_db():
         )''')
         c.execute('CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY, client TEXT, user TEXT, role TEXT, content TEXT)')
         c.execute('CREATE INDEX IF NOT EXISTS msg_idx ON messages(client,user,id)')
+        c.execute('''CREATE TABLE IF NOT EXISTS app_api_keys (id TEXT PRIMARY KEY, account_id TEXT NOT NULL, name TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, prefix TEXT NOT NULL, created_at TEXT DEFAULT CURRENT_TIMESTAMP, revoked_at TEXT DEFAULT NULL)''')
+        c.execute('CREATE INDEX IF NOT EXISTS app_api_keys_owner_idx ON app_api_keys(account_id,created_at)')
         c.execute('''CREATE TABLE IF NOT EXISTS app_chat_titles (account_id TEXT NOT NULL, chat_id TEXT NOT NULL, title TEXT NOT NULL, updated_at TEXT DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(account_id,chat_id))''')
         c.execute('''CREATE TABLE IF NOT EXISTS app_files (
             id TEXT PRIMARY KEY, account_id TEXT NOT NULL, filename TEXT NOT NULL,
@@ -281,3 +283,26 @@ def get_app_chat_title(account_id, chat_id, default="Новый чат"):
     with connect() as c:
         row = c.execute("SELECT title FROM app_chat_titles WHERE account_id=? AND chat_id=?", (account_id, chat_id)).fetchone()
     return row["title"] if row else default
+
+
+def add_account_api_key(account_id, name, key_hash, prefix, key_id):
+    with connect() as c:
+        c.execute("INSERT INTO app_api_keys(id,account_id,name,key_hash,prefix) VALUES(?,?,?,?,?)", (key_id, account_id, name[:80], key_hash, prefix))
+
+
+def list_account_api_keys(account_id):
+    with connect() as c:
+        rows = c.execute("SELECT id,name,prefix,created_at,revoked_at FROM app_api_keys WHERE account_id=? ORDER BY created_at DESC", (account_id,)).fetchall()
+    return [dict(row) for row in rows]
+
+
+def revoke_account_api_key(account_id, key_id):
+    with connect() as c:
+        cur = c.execute("UPDATE app_api_keys SET revoked_at=CURRENT_TIMESTAMP WHERE id=? AND account_id=? AND revoked_at IS NULL", (key_id, account_id))
+        return cur.rowcount > 0
+
+
+def is_account_api_key_valid(key_hash):
+    with connect() as c:
+        row = c.execute("SELECT 1 FROM app_api_keys WHERE key_hash=? AND revoked_at IS NULL", (key_hash,)).fetchone()
+    return bool(row)
