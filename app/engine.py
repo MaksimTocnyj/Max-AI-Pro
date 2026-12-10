@@ -65,6 +65,57 @@ def _knowledge_context(query):
     )
 
 
+def _normalize_ollama_message(message, round_index):
+    """Normalize Ollama /api/chat tool calls to the OpenAI-shaped structure used below."""
+    normalized = dict(message or {})
+    calls = []
+    for index, call in enumerate(normalized.get("tool_calls") or []):
+        item = dict(call)
+        function = dict(item.get("function") or {})
+        arguments = function.get("arguments", {})
+        if not isinstance(arguments, str):
+            function["arguments"] = json.dumps(arguments, ensure_ascii=False)
+        item["function"] = function
+        item.setdefault("id", f"ollama_{round_index}_{index}")
+        calls.append(item)
+    if calls:
+        normalized["tool_calls"] = calls
+    return normalized
+
+
+async def _model_request(client, headers, payload, round_index):
+    """Prefer Ollama's native API; fall back to OpenAI compatibility for older/custom backends."""
+    base = config.MODEL_BASE_URL.rstrip("/")
+    openai_url = base + "/chat/completions"
+    response = await client.post(openai_url, headers=headers, json=payload)
+    if response.status_code != 404:
+        response.raise_for_status()
+        data = response.json()
+        return data["choices"][0]["message"]
+
+    # Ollama's native endpoint is stable even when its optional OpenAI-compatible
+    # endpoint is unavailable in the deployed Ollama build.
+    native_base = base[:-3] if base.endswith("/v1") else base
+    native_payload = {
+        "model": payload["model"],
+        "messages": payload["messages"],
+        "stream": False,
+        "tools": payload.get("tools", []),
+        "options": {
+            "temperature": payload.get("temperature", 0.7),
+            "num_predict": payload.get("max_tokens", config.MAX_OUTPUT_TOKENS),
+        },
+    }
+    native_response = await client.post(
+        native_base + "/api/chat", headers=headers, json=native_payload
+    )
+    native_response.raise_for_status()
+    native_data = native_response.json()
+    if not isinstance(native_data, dict) or not isinstance(native_data.get("message"), dict):
+        raise RuntimeError("Inference service returned an invalid Ollama response")
+    return _normalize_ollama_message(native_data["message"], round_index)
+
+
 async def reply(client_id, user_id, message, model_id=None, external_history=None, save_history=True, extra_system=''):
     profile = model_registry.get_model(model_id)
     history = external_history if external_history is not None else store.history(client_id, user_id)
@@ -104,14 +155,8 @@ async def reply(client_id, user_id, message, model_id=None, external_history=Non
     payload["tool_choice"] = "auto"
 
     async with httpx.AsyncClient(timeout=httpx.Timeout(MODEL_TIMEOUT, connect=15)) as client:
-        for _ in range(MAX_TOOL_ROUNDS + 1):
-            response = await client.post(
-                config.MODEL_BASE_URL.rstrip("/") + "/chat/completions",
-                headers=headers, json=payload,
-            )
-            response.raise_for_status()
-            choice = response.json()["choices"][0]
-            assistant = choice["message"]
+        for round_index in range(MAX_TOOL_ROUNDS + 1):
+            assistant = await _model_request(client, headers, payload, round_index)
             if not assistant.get("tool_calls"):
                 answer = (assistant.get("content") or "").strip()
                 if not answer:
@@ -120,7 +165,7 @@ async def reply(client_id, user_id, message, model_id=None, external_history=Non
                     store.save(client_id, user_id, "user", message)
                     store.save(client_id, user_id, "assistant", answer)
                 return answer
-            if _ == MAX_TOOL_ROUNDS:
+            if round_index == MAX_TOOL_ROUNDS:
                 raise RuntimeError("Maximum MCP tool-call rounds exceeded")
             messages.append(assistant)
             for call in assistant["tool_calls"]:
